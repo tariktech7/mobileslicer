@@ -53,7 +53,7 @@ extension Workspace {
         do {
             let current = try await engine.presets().printer
             let isEmpty = try await engine.project().objects.isEmpty
-            let generic = current.printerModel?.isEmpty ?? true
+            let generic = try await !engine.printerIsSetUp()
             profileModel = generic ? nil : current.printerModel
             guard let model = picked ?? key.model else {
                 if generic { choosingPrinterModel = true }
@@ -62,7 +62,7 @@ extension Workspace {
             let sameModel = current.printerModel == model
             let sameNozzle = key.nozzle.map { current.name.hasSuffix(" \($0) nozzle") } ?? true
             // An open project for another printer stays as it is unless the user picks the model.
-            if !(sameModel && sameNozzle), generic || isEmpty || (picked != nil && !sameModel) {
+            if generic || (!(sameModel && sameNozzle) && (isEmpty || (picked != nil && !sameModel))) {
                 settingUpPrinter = model
                 let updated = try await engine.setUpPrinter(model: model, nozzle: key.nozzle)
                 guard updated.canceled != true else { return }

@@ -171,32 +171,89 @@ final class Workspace {
             }
         case .other(let kind, let data) where kind == "preview":
             editor.preview = try? ToolpathPreview.decode(data)
+        case .other(let kind, let data) where kind == "preview_error":
+            let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["text"] as? String
+            problem = "Die Vorschau kann nicht gezeichnet werden: \(text ?? "unbekannter Fehler")"
         case .presets, .sliceWarning, .other:
             break
         }
     }
 
-    func open(_ url: URL) async {
-        guard !loading, !writingPrinterSettings, !editor.busy, !slicing else { return }
+    /// Files from the picker. In the editor they join the open project, otherwise the first one is opened.
+    func importChosen(_ urls: [URL]) async {
+        guard let first = urls.first else {
+            problem = "Es wurde keine Datei übergeben. Bitte noch einmal auswählen."
+            return
+        }
+        if area == .edit, project?.objects.isEmpty == false {
+            await importAdditionalModels(urls)
+        } else if await open(first), area == .edit, urls.count > 1 {
+            await importAdditionalModels(Array(urls.dropFirst()))
+        }
+    }
+
+    /// Waits until the engine has started and other work is done, so that a chosen file is never dropped silently.
+    func readyForFile() async -> Bool {
+        while booting || loading || writingPrinterSettings || editor.busy || settingUpPrinter != nil {
+            try? await Task.sleep(for: .milliseconds(200))
+            if Task.isCancelled { return false }
+        }
+        if slicing {
+            problem = "Während des Slicens kann keine Datei geöffnet werden."
+            return false
+        }
+        if engine == nil {
+            problem = "Die Engine ist nicht gestartet. Bitte die App neu öffnen."
+            return false
+        }
+        return true
+    }
+
+    /// Copies a file from another app or iCloud into the app. The core reads it with plain file access, which fails for
+    /// files that are not downloaded yet.
+    nonisolated static func localCopy(of url: URL) async throws -> URL {
+        try await Task.detached {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let files = FileManager.default
+            let folder = files.temporaryDirectory.appendingPathComponent("Import/\(UUID().uuidString)", isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let copy = folder.appendingPathComponent(url.lastPathComponent)
+            var coordination: NSError?
+            var failure: Error?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordination) { source in
+                do { try files.copyItem(at: source, to: copy) } catch { failure = error }
+            }
+            if let error = failure ?? coordination {
+                try? files.removeItem(at: folder)
+                throw error
+            }
+            return copy
+        }.value
+    }
+
+    @discardableResult
+    func open(_ url: URL) async -> Bool {
+        guard ModelFormat(file: url) != nil else {
+            problem = EngineError.invalidFile.errorDescription
+            return false
+        }
+        fileName = url.lastPathComponent
+        guard await readyForFile(), let engine else { return false }
+        loading = true
+        defer { loading = false }
         editor.transform = nil
         await closeEditorGizmo()
         area = .projects
         problem = nil
-        guard ModelFormat(file: url) != nil else {
-            problem = EngineError.invalidFile.errorDescription
-            return
-        }
-        fileName = url.lastPathComponent
-        guard let engine else { return }
-        loading = true
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            loading = false
-        }
         do {
-            let loaded = try await engine.open(url)
-            guard loaded.canceled != true else { return }
+            let file = try await Self.localCopy(of: url)
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            let loaded = try await engine.open(file)
+            guard loaded.canceled != true else {
+                if problem == nil { problem = "Das Öffnen von „\(url.lastPathComponent)“ wurde abgebrochen." }
+                return false
+            }
             syncDocumentID = UUID()
             printerReview = nil
             project = loaded
@@ -207,14 +264,18 @@ final class Workspace {
             area = .edit
             renderToken &+= 1
             await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
-        } catch { problem = error.localizedDescription }
+            return true
+        } catch {
+            problem = "„\(url.lastPathComponent)“ konnte nicht geöffnet werden: \(error.localizedDescription)"
+            return false
+        }
     }
 
     func startSlice(checked: Bool = false) async {
         guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy,
               editor.transform == nil, editor.gizmo == .none, !matchingPrinter else { return }
         // Without a real printer profile Orca only reports a cryptic G-code error.
-        if let current = try? await engine.presets().printer, current.printerModel?.isEmpty ?? true {
+        if let ready = try? await engine.printerIsSetUp(), !ready {
             choosingPrinterModel = true
             return
         }
@@ -283,9 +344,6 @@ private struct WorkspaceView: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.scenePhase) private var scenePhase
     private var colors: Palette { Palette(scheme: scheme) }
-    private var formats: [UTType] {
-        (ModelFormat.allCases.map(\.rawValue) + ["stp"]).compactMap { UTType(filenameExtension: $0) }
-    }
 
     var body: some View {
         ZStack {
@@ -335,25 +393,18 @@ private struct WorkspaceView: View {
             }
             .overlay { EngineDialogOverlay(center: model.dialogs) }
         }
-        .fileImporter(isPresented: $model.choosing, allowedContentTypes: formats,
-                      allowsMultipleSelection: model.area == .edit) { result in
-            switch result {
-            case .success(let urls):
-                if model.area == .edit, model.project?.objects.isEmpty == false {
-                    Task { await model.importAdditionalModels(urls) }
-                } else if model.area == .edit, let first = urls.first {
-                    // Nothing is open yet: the first file becomes the project, the others join it.
-                    Task {
-                        await model.open(first)
-                        if model.problem == nil, urls.count > 1 {
-                            await model.importAdditionalModels(Array(urls.dropFirst()))
-                        }
-                    }
-                } else if let url = urls.first {
-                    Task { await model.open(url) }
+        .sheet(isPresented: $model.choosing) {
+            ModelFilePicker(multiple: model.area == .edit && model.project?.objects.isEmpty == false) { urls in
+                model.choosing = false
+                Task {
+                    // An alert is lost while the picker is still closing.
+                    try? await Task.sleep(for: .milliseconds(500))
+                    await model.importChosen(urls)
                 }
-            case .failure(let error): model.problem = error.localizedDescription
+            } cancel: {
+                model.choosing = false
             }
+            .ignoresSafeArea()
         }
         .sheet(item: Binding(get: { model.editor.panel }, set: { model.editor.panel = $0 })) { panel in
             EditorSheetView(model: model, panel: panel)

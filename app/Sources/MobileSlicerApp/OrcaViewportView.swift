@@ -97,6 +97,8 @@ private final class OrcaRenderThread: @unchecked Sendable {
             previewPlate = plate
             if changed, glInitialized {
                 OrcaViewportBridge.setPreview(on: preview, plate: plate)
+                // The preview draws only this plate, so it has to be in sight.
+                if preview { OrcaViewportBridge.zoomTo("plate") }
             }
             requestRenderLocked()
         }

@@ -135,6 +135,7 @@ echo "OK: alle $(start_code "$CORE_ALL" | wc -l) Kernteile mit Startcode enthalt
 
 # Unsere Kern-Patches muessen im Programm stecken, sonst wurde ein alter Kern gelinkt.
 grep -qaF "Bambu filament id map" "$BIN" || { echo "FEHLER: Programm enthaelt einen alten Kern ohne ms-core-Patches"; exit 1; }
+if grep -qaF "uniform lowp sampler2D" "$BIN"; then echo "FEHLER: alter libvgcode-Shader, die Vorschau bliebe leer"; exit 1; fi
 echo "OK: Kern-Patches enthalten"
 
 # 5. Payload/MobileSlicer.app zusammenstellen (unsigniert)

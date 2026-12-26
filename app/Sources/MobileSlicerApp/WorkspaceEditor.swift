@@ -209,9 +209,25 @@ extension Workspace {
     }
 
     func importAdditionalModels(_ urls: [URL]) async {
-        let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
-        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-        if await editProject({ try await $0.importModels(urls) }) { area = .edit }
+        guard urls.allSatisfy({ ModelFormat(file: $0) != nil }) else {
+            problem = EngineError.invalidFile.errorDescription
+            return
+        }
+        guard await readyForFile() else { return }
+        var copies: [URL] = []
+        defer { copies.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) } }
+        do {
+            for url in urls { copies.append(try await Self.localCopy(of: url)) }
+        } catch {
+            problem = "Die Datei konnte nicht gelesen werden: \(error.localizedDescription)"
+            return
+        }
+        let files = copies
+        if await editProject({ try await $0.importModels(files) }) {
+            area = .edit
+        } else if editor.problem == nil {
+            problem = "Das Hinzufügen wurde abgebrochen."
+        }
     }
 
     /// Writes the project as 3MF and hands it to the share sheet.

@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.5",
+          "buildVersion": "5",
+          "date": "2026-12-26",
+          "localizedDescription": "Vorschau zeigt die geslicte Platte mit Druckwegen. 3MF-Import neu gebaut. Projekte mit nicht eingerichtetem Drucker werden erkannt.",
+          "size": 99819027,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.5/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.4",
           "buildVersion": "4",
           "date": "2026-12-26",

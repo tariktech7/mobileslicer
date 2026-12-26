@@ -81,34 +81,51 @@ else()
   add_subdirectory("${ORCA_SRC}/src/glad-gles" "${CMAKE_BINARY_DIR}/glad")
 endif()
 
+# Der Fragment-Shader der Druckwege nennt position_tex und height_width_angle_tex lowp, der Vertex-Shader highp.
+# GLSL ES verbietet das. Strenge Treiber (iPhone, Mesa) verbinden das Programm dann nicht und die Vorschau bleibt leer.
+set(VGCODE_DIR "${CMAKE_BINARY_DIR}/libvgcode_src")
+file(COPY "${ORCA_SRC}/src/libvgcode/src" "${ORCA_SRC}/src/libvgcode/include" DESTINATION "${VGCODE_DIR}")
+file(READ "${ORCA_SRC}/src/libvgcode/src/ShadersES.hpp" MS_SHADERS)
+string(REPLACE "uniform lowp sampler2D" "uniform highp sampler2D" MS_SHADERS_FIXED "${MS_SHADERS}")
+string(REPLACE "vec4 fetch(lowp sampler2D" "vec4 fetch(highp sampler2D" MS_SHADERS_FIXED "${MS_SHADERS_FIXED}")
+if(MS_SHADERS STREQUAL MS_SHADERS_FIXED)
+  message(FATAL_ERROR "ShadersES.hpp: lowp-Stellen nicht gefunden, Vorschau-Korrektur pruefen")
+endif()
+file(CONFIGURE OUTPUT "${VGCODE_DIR}/src/ShadersES.hpp" CONTENT "${MS_SHADERS_FIXED}" @ONLY)
+
 # libvgcode (direkt ohne eigenes glad/src/gles2.c, nutzt stattdessen unser Target 'glad')
 set(SLIC3R_OPENGL_ES ON CACHE BOOL "" FORCE)
 add_library(libvgcode STATIC
-  "${ORCA_SRC}/src/libvgcode/src/Bitset.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/CogMarker.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ColorPrint.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ColorRange.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ExtrusionRoles.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/GCodeInputData.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Layers.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/OpenGLUtils.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/OptionTemplate.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/PathVertex.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Range.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/SegmentTemplate.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Settings.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ToolMarker.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Types.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Utils.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/Viewer.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ViewerImpl.cpp"
-  "${ORCA_SRC}/src/libvgcode/src/ViewRange.cpp"
+  "${VGCODE_DIR}/src/Bitset.cpp"
+  "${VGCODE_DIR}/src/CogMarker.cpp"
+  "${VGCODE_DIR}/src/ColorPrint.cpp"
+  "${VGCODE_DIR}/src/ColorRange.cpp"
+  "${VGCODE_DIR}/src/ExtrusionRoles.cpp"
+  "${VGCODE_DIR}/src/GCodeInputData.cpp"
+  "${VGCODE_DIR}/src/Layers.cpp"
+  "${VGCODE_DIR}/src/OpenGLUtils.cpp"
+  "${VGCODE_DIR}/src/OptionTemplate.cpp"
+  "${VGCODE_DIR}/src/PathVertex.cpp"
+  "${VGCODE_DIR}/src/Range.cpp"
+  "${VGCODE_DIR}/src/SegmentTemplate.cpp"
+  "${VGCODE_DIR}/src/Settings.cpp"
+  "${VGCODE_DIR}/src/ToolMarker.cpp"
+  "${VGCODE_DIR}/src/Types.cpp"
+  "${VGCODE_DIR}/src/Utils.cpp"
+  "${VGCODE_DIR}/src/Viewer.cpp"
+  "${VGCODE_DIR}/src/ViewerImpl.cpp"
+  "${VGCODE_DIR}/src/ViewRange.cpp"
 )
 target_include_directories(libvgcode PUBLIC "${ORCA_SRC}/src/libvgcode/include")
 if(APPLE)
   target_include_directories(libvgcode PUBLIC "${MS_CORE_DIR}/compat_ios")
 endif()
 target_compile_definitions(libvgcode PUBLIC ENABLE_OPENGL_ES)
+if(NOT APPLE)
+  # Linux-Pruefkern: GL-Funktionen wie auf Android ueber EGL laden. Der eigene Lader von glad findet EGL hier nicht,
+  # dann bliebe die Vorschau im Test unbemerkt leer.
+  set_source_files_properties("${VGCODE_DIR}/src/OpenGLUtils.cpp" PROPERTIES COMPILE_DEFINITIONS __ANDROID__)
+endif()
 target_link_libraries(libvgcode PUBLIC glad)
 
 # Vorab gebaute libslic3r + deps_src Import-Targets

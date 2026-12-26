@@ -1,0 +1,22 @@
+--- a/Preview.cpp
++++ b/Preview.cpp
+@@ -38,6 +38,7 @@
+         m_viewer->init(reinterpret_cast<const char *>(glGetString(GL_VERSION)));
+     } catch (const std::exception &ex) {
+         __android_log_print(ANDROID_LOG_ERROR, "orcacore", "libvgcode init: %s", ex.what());
++        Host::event("preview_error", {{"text", ex.what()}});   // otherwise the preview only stays empty
+     }
+     m_loaded_id = ~0u;
+     m_loaded_plate = -1;
+@@ -119,7 +120,10 @@
+     std::lock_guard<std::mutex> l(m_mutex);
+     if (!m_viewer) return;
+     if (m_pending.exchange(false)) {
+-        try { load(); } catch (const std::exception &ex) { __android_log_print(ANDROID_LOG_ERROR, "orcacore", "preview load: %s", ex.what()); }
++        try { load(); } catch (const std::exception &ex) {
++            __android_log_print(ANDROID_LOG_ERROR, "orcacore", "preview load: %s", ex.what());
++            Host::event("preview_error", {{"text", ex.what()}});
++        }
+     }
+     if (m_pending_set.is_array() && !m_pending_set.empty()) {
+         json list = std::move(m_pending_set);

@@ -54,6 +54,14 @@ extension EngineClient {
         try await guideProfile().model.filter { $0.vendor == vendor }
     }
 
+    /// False for Orca's placeholder printer and for a project whose printer was never set up here: both lack the machine's
+    /// start G-code and make slicing fail with a cryptic error.
+    public func printerIsSetUp() async throws -> Bool {
+        guard let model = try await presets().printer.printerModel, !model.isEmpty else { return false }
+        // Other vendors are not offered for setup, their projects slice as they are.
+        return try await guideProfile().model.first { $0.model == model }?.installed ?? true
+    }
+
     /// Installs the model if needed and selects its profile. Printers that are already installed stay installed.
     /// The nozzle size comes from the printer, 0.4 mm if it is not known.
     public func setUpPrinter(model: String, nozzle: Double? = nil) async throws -> Presets {
