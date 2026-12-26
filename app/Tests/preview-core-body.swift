@@ -59,10 +59,36 @@
         step("BILD Platte \(cur.currentPlate) geslict \(cur.plates.map(\.sliced)) Fehler \(tracker.errors)")
         gl.renew(); orca_vp_preview(true, Int32(cur.currentPlate)); orca_vp_zoom_to("bed")
         orca_vp_zoom_to("plate")
-        let sliced = gl.shot("2-vorschau")
+        _ = gl.shot("2-loading")
+        // While moving only the shell is drawn, 250 ms later everything. Both must look alike.
+        func timed(_ name: String) -> [UInt8] {
+            let began = Date()
+            let picture = gl.shot(name)
+            step(String(format: "ZEIT %@: %.0f ms je Bild", name, Date().timeIntervalSince(began) * 250))
+            return picture
+        }
+        func differing(_ a: [UInt8], _ b: [UInt8]) -> Int {
+            stride(from: 0, to: a.count, by: 4).filter { i in (0..<3).contains { abs(Int(a[i + $0]) - Int(b[i + $0])) > 24 } }.count
+        }
+        orca_vp_orbit(1, 0)
+        let moving = timed("2-bewegt")
+        usleep(300_000)
+        let sliced = timed("2-vorschau")
+        step("Bildpunkte bewegt gegen Ruhe: \(differing(moving, sliced))")
+        // A dragged layer slider: many positions between two frames
+        let began = Date()
+        for frame in 1...10 {
+            for n in 0..<6 { "{\"layer_range\":[0,\(frame * 5 + n)]}".withCString { orca_preview_set($0) } }
+            _ = orca_gl_draw()
+        }
+        step(String(format: "ZEIT Schichtregler: %.0f ms je Bild", Date().timeIntervalSince(began) * 100))
+        usleep(300_000)
+        _ = gl.shot("4-schicht")
+        "{\"layer_range\":[0,100000]}".withCString { orca_preview_set($0) }
+        _ = orca_gl_draw(); usleep(300_000)
         orca_vp_preview(true, Int32(cur.plates.count - 1))
         let unsliced = gl.shot("3-ohne-druckwege")
         // Same camera, once with and once without a sliced plate: the toolpaths are the difference.
-        let changed = stride(from: 0, to: sliced.count, by: 4).filter { i in (0..<3).contains { abs(Int(sliced[i + $0]) - Int(unsliced[i + $0])) > 24 } }.count
+        let changed = differing(sliced, unsliced)
         step("Bildpunkte mit Druckwegen: \(changed)")
         guard changed > 500 else { fail("Vorschau zeigt keine Druckwege") }

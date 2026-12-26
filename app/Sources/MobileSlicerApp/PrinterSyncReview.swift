@@ -79,149 +79,275 @@ struct PrinterSyncReviewView: View {
 
     private var rows: [PrinterSyncMatch] { review.matches(selections: choices) }
 
+    @Environment(\.colorScheme) private var scheme
+    private var colors: Palette { Palette(scheme: scheme) }
+
     var body: some View {
         NavigationStack {
-            List {
-                if !review.online {
-                    Section {
-                        Label("Drucker offline. Es gilt der zuletzt gelesene Stand.", systemImage: "wifi.slash")
-                        if let time = review.printer.reading?.time { Text(time.formatted(date: .abbreviated, time: .shortened)) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    header
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.circle").font(.subheadline)
+                            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                     }
+                    if review.purpose != .filaments { machineCards }
+                    if review.purpose != .openedProject { filamentCard }
                 }
-                preflight
-                if review.purpose == .filaments || review.purpose == .slice || review.purpose == .export {
-                    if let error = review.catalogError {
-                        Section { Text(error) }
-                    }
-                    if !rows.isEmpty { mappings }
-                    else if review.purpose == .filaments {
-                        Section { Text("Keine belegten Fächer mit verwertbarem Status vorhanden.") }
-                    }
-                }
-                if let problem {
-                    Section { Label(problem, systemImage: "exclamationmark.circle") }
-                }
-                if applying { ProgressView("Projekt wird aktualisiert …") }
-                actions
+                .padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
+            .background(colors.background)
             .disabled(applying)
+            .safeAreaInset(edge: .bottom) { bottomBar }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Schließen") { dismiss() }.disabled(applying)
+                    Button("Abbrechen") { dismiss() }.disabled(applying)
                 }
             }
         }
+        .tint(colors.accent)
         .interactiveDismissDisabled(applying)
     }
 
     private var title: String {
         switch review.purpose {
         case .filaments: "Filamente übernehmen"
-        case .openedProject: "Druckplatte abgleichen"
+        case .openedProject: "Druckplatte"
         case .slice: "Vor dem Slicen"
         case .export: "Vor dem Export"
         }
     }
 
-    @ViewBuilder private var preflight: some View {
-        if review.printer.bed == nil || review.printer.model == nil || review.haveBedMismatch || !review.machineWarnings.isEmpty
-            || (review.project.nozzleDiameters.count > 1 && review.project.filaments.contains { $0.nozzleID == nil }) {
-            Section("Drucker und Projekt") {
-                if review.printer.model == nil { Label("Druckermodell noch nicht angegeben.", systemImage: "info.circle") }
-                if review.printer.bed == nil { Label("Verbaute Platte noch nicht angegeben.", systemImage: "info.circle") }
-                ForEach(Array(review.machineWarnings.enumerated()), id: \.offset) { _, warning in
-                    Label(machineMessage(warning), systemImage: "exclamationmark.triangle")
+    // MARK: What this is about
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(headline).font(.title3.weight(.semibold))
+            Text(explanation).font(.subheadline).foregroundStyle(colors.secondary)
+            if !review.online {
+                Label("Drucker gerade offline" + (review.printer.reading.map {
+                    ", Stand \($0.time.formatted(date: .abbreviated, time: .shortened))"
+                } ?? ""), systemImage: "wifi.slash")
+                    .font(.footnote).foregroundStyle(colors.secondary).padding(.top, 4)
+            }
+        }.padding(.bottom, 4)
+    }
+
+    private var headline: String {
+        switch review.purpose {
+        case .filaments: return "Filamente vom Drucker holen"
+        case .openedProject: return "Das Projekt nutzt eine andere Platte"
+        case .slice, .export:
+            let count = findings
+            return count == 0 ? "Alles bereit" : count == 1 ? "1 Hinweis zum Drucker" : "\(count) Hinweise zum Drucker"
+        }
+    }
+
+    private var explanation: String {
+        switch review.purpose {
+        case .filaments: "So werden die Fächer den Filamenten im Projekt zugeordnet."
+        case .openedProject: "Welche Platte soll gelten?"
+        case .slice: findings == 0 ? "Du kannst jetzt slicen." : "Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem slicen."
+        case .export: findings == 0 ? "Du kannst jetzt exportieren." : "Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem exportieren."
+        }
+    }
+
+    private var findings: Int { cards.count + (filamentsDiffer ? 1 : 0) }
+
+    private var filamentsDiffer: Bool {
+        review.catalogError != nil || rows.contains { !$0.warnings.isEmpty || ($0.profile != nil && $0.profile?.id != $0.filament.profileName) }
+    }
+
+    // MARK: One card per finding, each with the one button that fixes it
+
+    private struct Card: Identifiable {
+        let id: String
+        let icon, title, text, button: String
+        let decision: PrinterSyncReview.Decision
+    }
+
+    private var cards: [Card] {
+        var result: [Card] = []
+        if review.printer.model == nil {
+            result.append(Card(id: "model", icon: "printer", title: "Druckermodell fehlt",
+                               text: "Gib an, welches Modell du hast.", button: "Modell angeben", decision: .printer))
+        }
+        if review.printer.bed == nil {
+            result.append(Card(id: "nobed", icon: "square.dashed", title: "Eingelegte Platte unbekannt",
+                               text: "Gib an, welche Platte im Drucker liegt.", button: "Platte angeben", decision: .printer))
+        } else if review.haveBedMismatch {
+            let plate = review.project.printer.bedType?.types.first { $0.value == review.project.bed }?.label ?? "andere Platte"
+            result.append(Card(id: "bed", icon: "square.on.square", title: "Andere Druckplatte",
+                               text: "Projekt: \(plate)\nIm Drucker: \(review.printer.bed?.label ?? "unbekannt")",
+                               button: "Platte aus dem Drucker nehmen", decision: .applyBed))
+        }
+        for (index, warning) in review.machineWarnings.enumerated() {
+            if case .bed = warning { continue }
+            result.append(Card(id: "machine\(index)", icon: "exclamationmark.triangle", title: machineTitle(warning),
+                               text: machineMessage(warning), button: "Einstellungen öffnen", decision: .settings))
+        }
+        return result
+    }
+
+    @ViewBuilder private var machineCards: some View {
+        // The plate question of a freshly opened project is answered with the buttons at the bottom.
+        ForEach(cards.filter { review.purpose != .openedProject || $0.id == "bed" }) { card in
+            box {
+                cardTitle(card.icon, card.title)
+                Text(card.text).font(.subheadline).foregroundStyle(colors.secondary)
+                if review.purpose != .openedProject {
+                    fixButton(card.button) { submit(card.decision) }
                 }
-                if review.haveBedMismatch && !review.machineWarnings.contains(where: {
-                    if case .bed = $0 { return true }; return false
-                }) {
-                    Text("Die Platte im Projekt konnte nicht eindeutig abgeglichen werden.")
-                }
-                if review.project.nozzleDiameters.count > 1 && review.project.filaments.contains(where: { $0.nozzleID == nil }) {
-                    Text("Die Düsenzuordnung einzelner Filamente steht erst nach der Automatik fest. Prüfe sie in der Vorschau.")
-                }
-                Button("Drucker und verbaute Platte prüfen") { submit(.printer) }
-                Button("Druckerprofil und Einstellungen prüfen") { submit(.settings) }
             }
         }
     }
 
-    private var mappings: some View {
-        Section(review.purpose == .filaments && review.fillingEmptyProject ? "Vorschlag für das leere Projekt" : "Projektfarbe und Druckerfach") {
-            ForEach(rows) { row in
-                VStack(alignment: .leading, spacing: 6) {
-                    if review.purpose != .filaments || !review.fillingEmptyProject {
-                        HStack(spacing: 8) {
-                            SyncSwatch(color: row.filament.color)
-                            Text("Filament \(row.id + 1) · \(row.filament.material ?? "Material unbekannt")")
-                                .font(.subheadline.weight(.semibold))
+    @ViewBuilder private var filamentCard: some View {
+        if let error = review.catalogError {
+            box {
+                cardTitle("exclamationmark.triangle", "Filamentprofile nicht lesbar")
+                Text(error).font(.subheadline).foregroundStyle(colors.secondary)
+            }
+        }
+        if !rows.isEmpty {
+            box {
+                if review.purpose == .filaments {
+                    cardTitle("circle.hexagongrid", review.fillingEmptyProject ? "Belegte Fächer" : "Zuordnung", warning: false)
+                } else {
+                    cardTitle(filamentsDiffer ? "exclamationmark.triangle" : "checkmark.circle",
+                              filamentsDiffer ? "Filamente weichen ab" : "Filamente passen", warning: filamentsDiffer)
+                }
+                ForEach(rows) { row in
+                    if row.id != rows.first?.id { Divider() }
+                    filamentRow(row)
+                }
+                if review.purpose != .filaments, filamentsDiffer, review.printer.reading?.spools.isEmpty == false {
+                    fixButton("Filamente anpassen") { submit(.mapFilaments) }
+                }
+                if review.purpose == .filaments, rows.contains(where: { !$0.warnings.isEmpty }) {
+                    fixButton("Filamentprofile öffnen") { submit(.settings) }
+                }
+            }
+            if review.purpose != .filaments, review.project.nozzleDiameters.count > 1,
+               review.project.filaments.contains(where: { $0.nozzleID == nil }) {
+                Label("Welche Düse welches Filament druckt, legt die Automatik beim Slicen fest.", systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(colors.secondary).padding(.horizontal, 4)
+            }
+        } else if review.purpose == .filaments {
+            box { Text("Der Drucker meldet keine belegten Fächer.").font(.subheadline) }
+        }
+    }
+
+    private func filamentRow(_ row: PrinterSyncMatch) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                if review.purpose != .filaments || !review.fillingEmptyProject {
+                    SyncSwatch(color: row.filament.color)
+                    Text(row.filament.material ?? "Filament \(row.id + 1)").font(.subheadline.weight(.medium))
+                    Image(systemName: "arrow.right").font(.footnote).foregroundStyle(colors.secondary)
+                        .accessibilityLabel("aus")
+                }
+                if review.purpose == .filaments, !review.fillingEmptyProject, !row.filament.mixed {
+                    Menu {
+                        Button("Automatischer Vorschlag") { choices.removeValue(forKey: row.id) }
+                        ForEach(review.printer.reading?.spools ?? []) { spool in
+                            Button("\(spool.title) · \(spool.material ?? occupancy(spool))") { choices[row.id] = spool.id }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            spoolLabel(row)
+                            Image(systemName: "chevron.up.chevron.down").font(.footnote)
                         }
                     }
-                    if review.purpose == .filaments, !review.fillingEmptyProject, !row.filament.mixed {
-                        Menu {
-                            Button("Automatischer Vorschlag") { choices.removeValue(forKey: row.id) }
-                            ForEach(review.printer.reading?.spools ?? []) { spool in
-                                Button("\(spool.title) · \(spool.material ?? occupancy(spool))") {
-                                    choices[row.id] = spool.id
-                                }
-                            }
-                        } label: { spoolLabel(row) }
-                    } else { spoolLabel(row) }
-                    if let profile = row.profile { Text(profile.label).font(.footnote).foregroundStyle(.secondary) }
-                    if review.purpose != .filaments, let profile = row.profile, profile.id != row.filament.profileName {
-                        Text("Das Profil am Drucker weicht ab. Gleiche die Filamente vor dem Slicen ab.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(row.warnings.enumerated()), id: \.offset) { _, warning in
-                        Label(message(warning), systemImage: "exclamationmark.circle")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 4)
+                } else { spoolLabel(row) }
+                Spacer(minLength: 0)
+            }.frame(minHeight: 36)
+            if review.purpose == .filaments, let profile = row.profile {
+                Text(profile.label).font(.footnote).foregroundStyle(colors.secondary)
+            }
+            if review.purpose != .filaments, row.warnings.isEmpty, let profile = row.profile,
+               profile.id != row.filament.profileName {
+                Text("Im Drucker: \(profile.label)").font(.footnote).foregroundStyle(colors.secondary)
+            }
+            ForEach(Array(row.warnings.enumerated()), id: \.offset) { _, warning in
+                Text(message(warning)).font(.footnote).foregroundStyle(colors.secondary)
             }
         }
     }
 
     private func spoolLabel(_ row: PrinterSyncMatch) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             SyncSwatch(color: row.spool?.color)
-            Text(row.spool?.title ?? "Kein passendes Fach")
-            if let nozzle = row.spool?.nozzleID { Text("· \(syncNozzleTitle(nozzle))").font(.footnote) }
-        }
-        .frame(minHeight: 44, alignment: .leading)
-    }
-
-    @ViewBuilder private var actions: some View {
-        Section {
-            switch review.purpose {
-            case .filaments:
-                let eligible = rows.filter(\.canApply)
-                if !eligible.isEmpty {
-                    Button("\(eligible.count) Filamente ins Projekt übernehmen") { submit(.adoptFilaments(eligible)) }
-                        .disabled(blocked)
-                    if eligible.count != rows.count {
-                        Text("Die übrigen Filamente bleiben unverändert.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                if rows.contains(where: { !$0.warnings.isEmpty }) {
-                    Button("Filamentprofile prüfen") { submit(.settings) }
-                }
-            case .openedProject, .slice, .export:
-                if review.haveBedMismatch {
-                    Button("Verbaute Platte ins Projekt übernehmen") { submit(.applyBed) }.disabled(blocked)
-                }
-                if review.purpose != .openedProject, review.printer.reading?.spools.isEmpty == false {
-                    Button("Filamente abgleichen") { submit(.mapFilaments) }
-                }
-                let proceed: String = switch review.purpose {
-                case .slice: "Mit Projektwerten slicen"
-                case .export: "Mit Projektwerten exportieren"
-                default: "Platte des Projekts beibehalten"
-                }
-                Button(proceed) { submit(.keepProject) }.disabled(blocked)
+            Text(row.spool?.title ?? "kein passendes Fach").font(.subheadline)
+            if let nozzle = row.spool?.nozzleID {
+                Text("· \(syncNozzleTitle(nozzle))").font(.footnote).foregroundStyle(colors.secondary)
             }
         }
+    }
+
+    // MARK: The decision
+
+    private var bottomBar: some View {
+        VStack(spacing: 6) {
+            switch review.purpose {
+            case .slice:
+                mainButton("Jetzt slicen", "scissors") { submit(.keepProject) }
+                if findings > 0 { note("Slict mit den Werten aus dem Projekt.") }
+            case .export:
+                mainButton("Jetzt exportieren", "square.and.arrow.up") { submit(.keepProject) }
+                if findings > 0 { note("Exportiert mit den Werten aus dem Projekt.") }
+            case .openedProject:
+                if review.haveBedMismatch {
+                    mainButton("Platte aus dem Drucker nehmen", "checkmark") { submit(.applyBed) }
+                    Button("Platte des Projekts behalten") { submit(.keepProject) }.frame(minHeight: 44).disabled(blocked || applying)
+                } else {
+                    mainButton("Weiter", "checkmark") { submit(.keepProject) }
+                }
+            case .filaments:
+                let eligible = rows.filter(\.canApply)
+                mainButton(eligible.count == 1 ? "1 Filament übernehmen" : "\(eligible.count) Filamente übernehmen", "checkmark",
+                           enabled: !eligible.isEmpty) { submit(.adoptFilaments(eligible)) }
+                if eligible.count != rows.count { note("Die übrigen Filamente bleiben unverändert.") }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: 620).frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private func mainButton(_ title: String, _ icon: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if applying { ProgressView().tint(colors.onAccent) } else { Image(systemName: icon) }
+                Text(title)
+            }
+            .font(.title3.weight(.bold)).frame(maxWidth: .infinity, minHeight: 58)
+            .foregroundStyle(colors.onAccent)
+            .background(colors.accent, in: RoundedRectangle(cornerRadius: 16))
+            .opacity(enabled && !blocked ? 1 : 0.4)
+        }
+        .buttonStyle(.plain).disabled(!enabled || blocked || applying)
+    }
+
+    private func note(_ text: String) -> some View { Text(text).font(.footnote).foregroundStyle(colors.secondary) }
+
+    private func fixButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).font(.subheadline.weight(.medium)).frame(minHeight: 32) }
+            .buttonStyle(.bordered).disabled(blocked)
+    }
+
+    private func cardTitle(_ icon: String, _ text: String, warning: Bool = true) -> some View {
+        Label { Text(text).font(.headline) } icon: {
+            Image(systemName: icon).foregroundStyle(warning ? Color.orange : colors.accent)
+        }
+    }
+
+    private func box<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8, content: content)
+            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(colors.surface, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func submit(_ decision: PrinterSyncReview.Decision) {
@@ -242,12 +368,21 @@ struct PrinterSyncReviewView: View {
         spool.occupancy == .empty ? "Leer" : "Material unbekannt"
     }
 
+    private func machineTitle(_ warning: PrinterSync.MachineWarning) -> String {
+        switch warning {
+        case .model: "Anderer Drucker"
+        case .nozzleDiameter: "Andere Düsengröße"
+        case .nozzleMissing: "Düse nicht gemeldet"
+        case .bed: "Andere Druckplatte"
+        }
+    }
+
     private func machineMessage(_ warning: PrinterSync.MachineWarning) -> String {
         switch warning {
         case .model(let expected, let installed):
-            return "Druckermodell weicht ab. Projekt \(expected), Drucker \(installed)."
+            return "Projekt: \(expected)\nDein Drucker: \(installed)"
         case .nozzleDiameter(let id, let expected, let installed):
-            return "\(syncNozzleTitle(id)): Profil \(expected.formatted()) mm, verbaut \(installed.formatted()) mm. Wähle das passende Düsenprofil."
+            return "\(syncNozzleTitle(id))\nProjekt: \(expected.formatted()) mm\nIm Drucker: \(installed.formatted()) mm"
         case .nozzleMissing(let id):
             return "\(syncNozzleTitle(id)) wurde vom Drucker nicht gemeldet. Prüfe Düsen und Profil."
         case .bed(let expected, _):

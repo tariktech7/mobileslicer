@@ -7,6 +7,7 @@ struct EditorViewport: View {
     let model: Workspace
     let preview: Bool
     var thumbnail = false
+    @AppStorage("editor.framerate") private var showFrameRate = false
 
     var body: some View {
         OrcaViewportView(
@@ -25,6 +26,14 @@ struct EditorViewport: View {
             command: model.editor.viewportCommand,
             commandGate: model.editor.commandGate
         )
+        .overlay(alignment: .bottomLeading) {
+            if showFrameRate, !thumbnail {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    Text(RenderStats.shared.text).font(.caption.monospacedDigit()).padding(6)
+                        .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                }.padding(8).allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -33,6 +42,7 @@ struct ViewportToolbar: View {
     let model: Workspace
     let pinned: Bool
     let togglePin: () -> Void
+    @AppStorage("editor.framerate") private var showFrameRate = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -44,6 +54,7 @@ struct ViewportToolbar: View {
                 Button("Hinten") { send(.orientation("rear")) }
                 Button("Links") { send(.orientation("left")) }
                 Button("Rechts") { send(.orientation("right")) }
+                Toggle("Bildrate anzeigen", isOn: $showFrameRate)
             } label: { icon("view.3d", "Ansicht") }
             Button { send(.wholePlate) } label: { icon("arrow.up.left.and.arrow.down.right", "Ganze Platte zeigen") }
             Button(action: togglePin) { icon(pinned ? "pin.slash" : "pin", pinned ? "Pin lösen" : "3D-Ansicht anpinnen") }
@@ -54,6 +65,34 @@ struct ViewportToolbar: View {
     private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }
     private func icon(_ symbol: String, _ label: String) -> some View {
         Image(systemName: symbol).frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel(label)
+    }
+}
+
+/// Slider for whole numbers. It follows the finger at once instead of waiting for the engine, and it has no `step`: iOS
+/// taps the Taptic Engine for every step, which is a constant buzz with thousands of them.
+@MainActor
+struct StepSlider<Content: View>: View {
+    let value: Int
+    let range: ClosedRange<Int>
+    let send: (Int) -> Void
+    @ViewBuilder let label: (Slider<EmptyView, EmptyView>, Int) -> Content
+    @State private var draft: Double?
+    @State private var dragging = false
+
+    private var shown: Int { min(range.upperBound, max(range.lowerBound, draft.map { Int($0.rounded()) } ?? value)) }
+
+    var body: some View {
+        label(Slider(value: Binding(get: { draft ?? Double(value) }, set: { new in
+            let before = shown
+            draft = new
+            if shown != before { send(shown) }
+        }), in: Double(range.lowerBound)...Double(range.upperBound)) { editing in
+            dragging = editing
+            // Until the engine has answered, the last position stays visible.
+            if !editing, shown == value { draft = nil }
+        }, shown)
+        .onChange(of: value) { _, _ in if !dragging { draft = nil } }
+        .onChange(of: range) { _, _ in if !dragging { draft = nil } }
     }
 }
 
@@ -93,13 +132,14 @@ struct ToolpathControls: View {
                     HStack {
                         Spacer()
                         VStack {
-                            Slider(value: Binding(get: { Double(end) }, set: {
-                                send(.layers(0...min(layers.count - 1, max(0, Int($0.rounded())))))
-                            }), in: 0...Double(layers.count - 1), step: 1)
-                            .frame(width: length).rotationEffect(.degrees(-90))
-                            .frame(width: 44, height: length)
-                            .accessibilityLabel("Schicht")
-                            Text("\(end + 1)/\(layers.count)").font(.caption.monospacedDigit())
+                            StepSlider(value: end, range: 0...(layers.count - 1)) { value in
+                                send(.layers(0...value))
+                            } label: { slider, shown in
+                                slider.frame(width: length).rotationEffect(.degrees(-90))
+                                    .frame(width: 44, height: length)
+                                    .accessibilityLabel("Schicht")
+                                Text("\(shown + 1)/\(layers.count)").font(.caption.monospacedDigit())
+                            }
                         }.padding(.vertical, 8).background(.background, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
@@ -107,9 +147,9 @@ struct ToolpathControls: View {
                 if let result, let range = result.fullRange, range.count == 2, range[0] >= 0,
                    range[0] < range[1], range[1] < Int.max / 2 {
                     let current = min(range[1], max(range[0], result.viewRange?.last ?? range[1]))
-                    Slider(value: Binding(get: { Double(current) }, set: {
-                        send(.moves(range[0]...Int($0.rounded())))
-                    }), in: Double(range[0])...Double(range[1]), step: 1)
+                    StepSlider(value: current, range: range[0]...range[1]) { value in
+                        send(.moves(range[0]...value))
+                    } label: { slider, _ in slider }
                     .padding(.horizontal, 12).frame(minHeight: 44)
                     .background(.background, in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityLabel("Werkzeugbewegungen")

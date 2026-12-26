@@ -131,7 +131,7 @@ extension Workspace {
             printerReview = nil
             area = .settings
         case .mapFilaments:
-            area = .printer
+            if review.purpose == .slice { resumeSlicing = true } else { area = .printer }
             pendingPrinterAction = .filaments
             printerReview = nil
         case .keepProject:
@@ -149,6 +149,7 @@ extension Workspace {
             defer { writingPrinterSettings = false }
             let updated = try await engine.applyInstalledBed(bed.value, expected: review.project)
             updateAfterPrinterSync(updated)
+            recheckSlice = review.purpose == .slice
             printerReview = nil
         case .adoptFilaments(let rows):
             guard review.sameSetup(as: printerSync.selected) else { throw PrinterSyncIssue.changedReading }
@@ -158,6 +159,7 @@ extension Workspace {
                 let updated = try await engine.applyPrinterFilaments(rows, expected: review.project,
                     fillingEmptyProject: review.fillingEmptyProject)
                 updateAfterPrinterSync(updated)
+                recheckSlice = resumeSlicing
                 printerReview = nil
             } catch {
                 if let updated = try? await engine.project() { updateAfterPrinterSync(updated) }
@@ -176,7 +178,12 @@ extension Workspace {
     func continueAfterPrinterReview() {
         let action = pendingPrinterAction
         pendingPrinterAction = nil
+        // After a fix the check runs again: it shows what is left or slices.
+        let resume = recheckSlice
+        recheckSlice = false
+        if action != .filaments { resumeSlicing = false }
         Task {
+            if resume { await startSlice() }
             if action == .slice { await startSlice(checked: true) }
             if action == .export { await exportSliced3MF(checked: true) }
             if action == .filaments { _ = await needsPrinterReview(.filaments) }

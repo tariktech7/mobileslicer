@@ -1,0 +1,189 @@
+--- a/src/ShadersES.hpp
++++ b/src/ShadersES.hpp
+@@ -269,8 +269,8 @@
+ "uniform mat4 view_matrix;\n"
+ "uniform mat4 projection_matrix;\n"
+ "uniform vec3 camera_position;\n"
+-"uniform lowp sampler2D position_tex;\n"
+-"uniform lowp sampler2D height_width_angle_tex;\n"
++"uniform highp sampler2D position_tex;\n"
++"uniform highp sampler2D height_width_angle_tex;\n"
+ "const vec3 UP = vec3(0, 0, 1);\n"
+ "const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);\n"
+ "in vec3 color;\n"
+@@ -301,42 +301,11 @@
+ "  }\n"
+ "  return 1.0 - shadow_intensity * (sum / 25.0);\n"
+ "}\n"
+-"vec4 fetch(lowp sampler2D sampler, int id) {\n"
+-"  ivec2 tex_size = textureSize(sampler, 0);\n"
+-"  return texelFetch(sampler, (tex_size.y == 1) ? ivec2(id, 0) : ivec2(id % tex_size.x, id / tex_size.x), 0);\n"
+-"}\n"
+-// ORCA: section view - where the view ray meets the plane, if inside the extrusion's diamond section
+-"bool find_cut(out vec3 cut) {\n"
+-// parallel rays for an orthographic projection
+-"  vec3 ray = projection_matrix[3][3] == 1.0 ? -vec3(view_matrix[0][2], view_matrix[1][2], view_matrix[2][2]) :\n"
+-"                                             normalize(world_position - camera_position);\n"
+-"  float approach = dot(clipping_plane.xyz, ray);\n"
+-"  if (approach <= 0.0)\n"
+-"    return false;\n"
+-"  cut = world_position - dot(vec4(world_position, 1.0), clipping_plane) / approach * ray;\n"
+-"  vec3 pos_a = fetch(position_tex, segment_id).xyz;\n"
+-"  vec3 line = fetch(position_tex, segment_id + 1).xyz - pos_a;\n"
+-"  float length_sq = dot(line, line);\n"
+-"  float along = length_sq < 1e-8 ? -1.0 : dot(cut - pos_a, line) / length_sq;\n"
+-"  if (along < 0.0 || along > 1.0)\n"
+-"    return false;\n"
+-"  vec3 line_dir = line * inversesqrt(length_sq);\n"
+-"  vec3 right_dir = abs(dot(line_dir, UP)) > 0.9 ? normalize(cross(vec3(1, 0, 0), line_dir)) : normalize(cross(line_dir, UP));\n"
+-"  vec3 offset = cut - pos_a - along * line;\n"
+-"  vec2 half_height_width = 0.5 * mix(fetch(height_width_angle_tex, segment_id).xy,\n"
+-"                                     fetch(height_width_angle_tex, segment_id + 1).xy, along);\n"
+-"  return abs(dot(offset, right_dir)) / half_height_width.y + abs(dot(offset, cross(right_dir, line_dir))) / half_height_width.x <= 1.0;\n"
+-"}\n"
+ "void main() {\n"
+ "  vec3 c;\n"
+-"  if (dot(vec4(world_position, 1.0), clipping_plane) >= 0.0)\n"
+-"    c = color + color_direct * shadow_shade(world_position, shadow_normal);\n"
+-"  else {\n"
+-"    vec3 cut;\n"
+-"    if (!find_cut(cut))\n"
+-"      discard;\n"
+-"    c = color + cut_color_direct * shadow_shade(cut, mat3(view_matrix) * -clipping_plane.xyz);\n"
+-"  }\n"
++// MobileSlicer: no section view here. A shader that may discard switches off hidden surface removal on Apple GPUs,
++// then every covered toolpath is shaded as well.
++"  c = color + color_direct * shadow_shade(world_position, shadow_normal);\n"
+ "  c *= exposure;\n"
+ "  c = mix(vec3(dot(c, LUMA)), c, saturation);\n"
+ "  fragment_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+--- a/src/SegmentTemplate.cpp
++++ b/src/SegmentTemplate.cpp
+@@ -19,7 +19,8 @@
+ // The eight corners the vertex shader knows how to place. Each is sent once and
+ // referenced by INDEX_DATA below, so the post-transform cache can reuse it across
+ // the triangles that share it: the shader runs 8 times per segment instead of 24.
+-static constexpr const std::array<uint8_t, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
++// MobileSlicer: floats, Metal needs a stride of 4 bytes and OpenGL ES on iOS converts anything else on every draw.
++static constexpr const std::array<float, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
+ 
+ // 16-bit indices: GCN 1/2 GPUs have no 8-bit index support, and some of their drivers
+ // emulate it wrongly in instanced draws.
+@@ -39,7 +40,7 @@
+     if (m_vao_id != 0)
+         return;
+ 
+-    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(uint8_t) + INDEX_DATA.size() * sizeof(uint16_t);
++    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(float) + INDEX_DATA.size() * sizeof(uint16_t);
+ 
+     int curr_vertex_array;
+     glsafe(glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &curr_vertex_array));
+@@ -51,10 +52,10 @@
+ 
+     glsafe(glGenBuffers(1, &m_vbo_id));
+     glsafe(glBindBuffer(GL_ARRAY_BUFFER, m_vbo_id));
+-    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(uint8_t), VERTEX_DATA.data(), GL_STATIC_DRAW));
++    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(float), VERTEX_DATA.data(), GL_STATIC_DRAW));
+     glsafe(glEnableVertexAttribArray(0));
+ #ifdef ENABLE_OPENGL_ES
+-    glsafe(glVertexAttribPointer(0, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, (const void*)0));
++    glsafe(glVertexAttribPointer(0, 1, GL_FLOAT, GL_FALSE, 0, (const void*)0));
+ #else
+     glsafe(glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, 0, (const void*)0));
+ #endif // ENABLE_OPENGL_ES
+--- a/src/ViewerImpl.hpp
++++ b/src/ViewerImpl.hpp
+@@ -441,7 +441,9 @@
+         void set_positions(const std::vector<Vec4>& positions);
+         void set_heights_widths_angles(const std::vector<Vec4>& heights_widths_angles);
+         void set_colors(const std::vector<float>& colors);
+-        void set_enabled_segments(const std::vector<uint32_t>& enabled_segments);
++        // MobileSlicer: the segments for which shell is true come first in each texture, see ms_set_moving()
++        template<typename Shell> void set_enabled_segments(const std::vector<uint32_t>& enabled_segments, Shell shell);
++        size_t get_shell_segments_count(size_t id) const { return m_tex_ids[id].shell_segments; }
+         void set_enabled_options(const std::vector<uint32_t>& enabled_options);
+         void reset();
+         size_t get_count() const { return m_count; }
+@@ -497,6 +499,7 @@
+             // OpenGL texture to store enabled segments
+             //
+             std::pair<unsigned int, size_t> enabled_segments{ 0, 0 };
++            size_t shell_segments{ 0 };
+             //
+             // OpenGL texture to store enabled options
+             //
+--- a/src/ViewerImpl.cpp
++++ b/src/ViewerImpl.cpp
+@@ -520,7 +520,14 @@
+     glsafe(glPixelStorei(GL_UNPACK_ALIGNMENT, curr_unpack_alignment));
+ }
+ 
+-void ViewerImpl::TextureData::set_enabled_segments(const std::vector<uint32_t>& enabled_segments)
++// MobileSlicer: while the view moves, only what can be seen from outside is drawn. The full picture follows at rest.
++static bool s_moving = false;
++static size_t s_drawn_segments = 0;
++void ms_set_moving(bool moving) { s_moving = moving; }
++size_t ms_drawn_segments() { return s_drawn_segments; }
++
++template<typename Shell>
++void ViewerImpl::TextureData::set_enabled_segments(const std::vector<uint32_t>& enabled_segments, Shell shell)
+ {
+     if (m_count == 0)
+         return;
+@@ -528,6 +535,7 @@
+     for (TexIds& ids : m_tex_ids) {
+         delete_textures(ids.enabled_segments.first);
+         ids.enabled_segments.second = 0;
++        ids.shell_segments = 0;
+     }
+ 
+     m_enabled_segments_size = 0;
+@@ -551,6 +559,9 @@
+         if (!new_tex)
+             curr_segments.push_back(seg - static_cast<uint32_t>(curr_tex_id * tex_capacity));
+         if (i + 1 == enabled_segments.size() || new_tex) {
++            const uint32_t first_id = static_cast<uint32_t>(curr_tex_id * tex_capacity);
++            m_tex_ids[curr_tex_id].shell_segments = std::stable_partition(curr_segments.begin(), curr_segments.end(),
++                [&](uint32_t s) { return shell(s + first_id); }) - curr_segments.begin();
+             const auto [w, h] = width_height(curr_segments.size());
+ 
+             glsafe(glGenTextures(1, &m_tex_ids[curr_tex_id].enabled_segments.first));
+@@ -1278,7 +1289,23 @@
+     }
+ 
+ #ifdef ENABLE_OPENGL_ES
+-    m_texture_data.set_enabled_segments(enabled_segments);
++    // Everything counts as shell when the outer walls are hidden, in the layers where the print is cut open by the
++    // sliders, and in small prints.
++    const bool all = enabled_segments.size() < 50000 || !m_settings.extrusion_roles_visibility[size_t(EGCodeExtrusionRole::ExternalPerimeter)];
++    const uint32_t top = m_vertices[range[1]].layer_id, bottom = m_vertices[range[0]].layer_id;
++    m_texture_data.set_enabled_segments(enabled_segments, [&](uint32_t i) {
++        const PathVertex& v = m_vertices[i];
++        if (all || !v.is_extrusion() || v.layer_id + 1 >= top || v.layer_id <= bottom)
++            return true;
++        switch (v.role) {
++        case EGCodeExtrusionRole::Perimeter:
++        case EGCodeExtrusionRole::InternalInfill:
++        case EGCodeExtrusionRole::SolidInfill:
++        case EGCodeExtrusionRole::GapFill:
++        case EGCodeExtrusionRole::InternalBridgeInfill: return false;
++        default: return true;
++        }
++    });
+     m_texture_data.set_enabled_options(enabled_options);
+ #else
+     m_enabled_segments_count = enabled_segments.size();
+@@ -2163,9 +2190,12 @@
+     glsafe(glGetIntegerv(GL_TEXTURE_BINDING_2D, &curr_bound_texture));
+ 
+     const size_t tex_count = m_texture_data.get_count();
++    s_drawn_segments = 0;
+     for (size_t n = 0; n < tex_count; ++n) {
+         const size_t i = reverse_order ? tex_count - 1 - n : n;
+-        const auto [id, count] = m_texture_data.get_enabled_segments_tex_id(i);
++        const auto [id, enabled] = m_texture_data.get_enabled_segments_tex_id(i);
++        const size_t count = s_moving ? m_texture_data.get_shell_segments_count(i) : enabled;
++        s_drawn_segments += count;
+         if (count == 0)
+             continue;
+         glsafe(glActiveTexture(GL_TEXTURE0));

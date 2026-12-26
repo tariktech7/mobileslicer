@@ -17,6 +17,35 @@ final class ViewportCommandGate: @unchecked Sendable {
     }
 }
 
+/// Frame rate of the 3D view while it moves, for the optional display.
+final class RenderStats: @unchecked Sendable {
+    static let shared = RenderStats()
+    private let lock = NSLock()
+    private var last = 0.0
+    private var intervals: [Double] = []
+    private var drawing = 0.0
+
+    func frame(began: Double, ended: Double) {
+        lock.withLock {
+            let gap = ended - last
+            last = ended
+            drawing = ended - began
+            // A pause between two movements is not a slow frame.
+            if gap > drawing + 0.1 { intervals.removeAll(); return }
+            intervals.append(gap)
+            if intervals.count > 30 { intervals.removeFirst() }
+        }
+    }
+
+    var text: String {
+        lock.withLock {
+            guard !intervals.isEmpty else { return "Bildrate: bitte drehen" }
+            let mean = intervals.reduce(0, +) / Double(intervals.count)
+            return "\(Int((1 / max(mean, 0.001)).rounded())) Bilder/s · \(Int((drawing * 1000).rounded())) ms"
+        }
+    }
+}
+
 /// Dedizierter OpenGL-ES-3-Zeichenthread (analog GLSurfaceView auf Android).
 /// Alle `orca_gl_*`- und `orca_vp_*`-Aufrufe laufen ausschließlich auf diesem Thread,
 /// damit der Hauptthread niemals auf `core.mutex` blockiert (z. B. während `Host::ask`).
@@ -233,7 +262,9 @@ private final class OrcaRenderThread: @unchecked Sendable {
             }
             for job in batch { job() }
             if doDraw && !isPaused && w > 1 && h > 1 {
+                let began = CACurrentMediaTime()
                 let keepDrawing = renderFrame(width: w, height: h, scale: scale, resize: doResize)
+                RenderStats.shared.frame(began: began, ended: CACurrentMediaTime())
                 if keepDrawing {
                     requestRenderLocked()
                 }
@@ -415,7 +446,9 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        contentScaleFactor = window?.screen.scale ?? UIScreen.main.scale
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        // Toolpaths are heavy to shade. Two pixels per point look the same here and are less than half of three.
+        contentScaleFactor = isPreview ? min(2, scale) : scale
         pushSize()
     }
 
@@ -427,6 +460,7 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
     }
 
     func updateMode(preview: Bool, plate: Int32) {
+        if preview != isPreview { setNeedsLayout() }
         isPreview = preview
         previewPlate = plate
         renderer.updateMode(preview: preview, plate: plate)

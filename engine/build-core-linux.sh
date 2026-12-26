@@ -18,6 +18,7 @@ cp -u "app/Engine/include/orca_core.h" "$STAGE/public_include/orca_core.h"
 cp -ru engine/core/* "$STAGE/core/"
 rm -f "$STAGE/patches/"ms-core-*.patch
 cp engine/patches/ms-core-*.patch "$STAGE/patches/" 2>/dev/null || true
+cp -p engine/patches/ms-vgcode-ios.patch "$STAGE/patches/"
 mkdir -p "$STAGE/core/tests"
 cp -u engine/tests/core_smoke_test.c "$STAGE/core/tests/"
 

@@ -81,17 +81,26 @@ else()
   add_subdirectory("${ORCA_SRC}/src/glad-gles" "${CMAKE_BINARY_DIR}/glad")
 endif()
 
-# Der Fragment-Shader der Druckwege nennt position_tex und height_width_angle_tex lowp, der Vertex-Shader highp.
-# GLSL ES verbietet das. Strenge Treiber (iPhone, Mesa) verbinden das Programm dann nicht und die Vorschau bleibt leer.
+# libvgcode mit engine/patches/ms-vgcode-ios.patch. Der Fragment-Shader der Druckwege nannte zwei Texturen lowp, der
+# Vertex-Shader highp. Strenge Treiber (iPhone, Mesa) verbinden das Programm dann nicht und die Vorschau bleibt leer.
+# Ausserdem Tempo auf Apple-GPUs, siehe Kommentare im Patch.
 set(VGCODE_DIR "${CMAKE_BINARY_DIR}/libvgcode_src")
-file(COPY "${ORCA_SRC}/src/libvgcode/src" "${ORCA_SRC}/src/libvgcode/include" DESTINATION "${VGCODE_DIR}")
-file(READ "${ORCA_SRC}/src/libvgcode/src/ShadersES.hpp" MS_SHADERS)
-string(REPLACE "uniform lowp sampler2D" "uniform highp sampler2D" MS_SHADERS_FIXED "${MS_SHADERS}")
-string(REPLACE "vec4 fetch(lowp sampler2D" "vec4 fetch(highp sampler2D" MS_SHADERS_FIXED "${MS_SHADERS_FIXED}")
-if(MS_SHADERS STREQUAL MS_SHADERS_FIXED)
-  message(FATAL_ERROR "ShadersES.hpp: lowp-Stellen nicht gefunden, Vorschau-Korrektur pruefen")
+set(VGCODE_PATCH "${MS_CORE_DIR}/../patches/ms-vgcode-ios.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${VGCODE_PATCH}")
+file(MD5 "${VGCODE_PATCH}" VGCODE_PATCH_ID)
+set(VGCODE_PATCH_DONE "")
+if(EXISTS "${VGCODE_DIR}/patch.id")
+  file(READ "${VGCODE_DIR}/patch.id" VGCODE_PATCH_DONE)
 endif()
-file(CONFIGURE OUTPUT "${VGCODE_DIR}/src/ShadersES.hpp" CONTENT "${MS_SHADERS_FIXED}" @ONLY)
+if(NOT VGCODE_PATCH_DONE STREQUAL VGCODE_PATCH_ID)
+  file(REMOVE_RECURSE "${VGCODE_DIR}")
+  file(COPY "${ORCA_SRC}/src/libvgcode/src" "${ORCA_SRC}/src/libvgcode/include" DESTINATION "${VGCODE_DIR}")
+  execute_process(COMMAND patch -p1 --batch --forward -i "${VGCODE_PATCH}" WORKING_DIRECTORY "${VGCODE_DIR}" RESULT_VARIABLE VGCODE_PATCH_RESULT)
+  if(NOT VGCODE_PATCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "ms-vgcode-ios.patch laesst sich nicht anwenden")
+  endif()
+  file(WRITE "${VGCODE_DIR}/patch.id" "${VGCODE_PATCH_ID}")
+endif()
 
 # libvgcode (direkt ohne eigenes glad/src/gles2.c, nutzt stattdessen unser Target 'glad')
 set(SLIC3R_OPENGL_ES ON CACHE BOOL "" FORCE)

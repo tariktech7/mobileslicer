@@ -1,6 +1,31 @@
 --- a/Preview.cpp
 +++ b/Preview.cpp
-@@ -38,6 +38,7 @@
+@@ -2,6 +2,7 @@
+ 
+ #include <GLES3/gl3.h>
+ #include <android/log.h>
++#include <chrono>
+ #include <cstring>
+ 
+ #include "Core.hpp"
+@@ -22,7 +23,16 @@
+ using namespace Slic3r;
+ using json = nlohmann::json;
+ 
++namespace libvgcode { void ms_set_moving(bool moving); size_t ms_drawn_segments(); }   // ms-vgcode-ios.patch
++
+ namespace orca {
++
++// MobileSlicer: GL thread only. Everything within 250 ms of the last movement counts as moving.
++using Clock = std::chrono::steady_clock;
++static Clock::time_point s_touched{}, s_info_sent{};
++static bool s_info_due = false;
++void preview_touch() { s_touched = Clock::now(); }
++bool preview_moving() { return Clock::now() - s_touched < std::chrono::milliseconds(250); }
+ 
+ Preview &Preview::get()
+ {
+@@ -38,6 +48,7 @@
          m_viewer->init(reinterpret_cast<const char *>(glGetString(GL_VERSION)));
      } catch (const std::exception &ex) {
          __android_log_print(ANDROID_LOG_ERROR, "orcacore", "libvgcode init: %s", ex.what());
@@ -8,7 +33,7 @@
      }
      m_loaded_id = ~0u;
      m_loaded_plate = -1;
-@@ -119,7 +120,10 @@
+@@ -119,12 +130,30 @@
      std::lock_guard<std::mutex> l(m_mutex);
      if (!m_viewer) return;
      if (m_pending.exchange(false)) {
@@ -20,3 +45,40 @@
      }
      if (m_pending_set.is_array() && !m_pending_set.empty()) {
          json list = std::move(m_pending_set);
+         m_pending_set = json::array();
+-        for (auto &a : list) apply(a);
++        for (size_t i = 0; i < list.size(); ++i) {
++            // A slider sends many positions between two frames, only the last one counts.
++            const json &a = list[i];
++            const bool slider = a.size() == 1 && (a.contains("layer_range") || a.contains("view_range"));
++            if (slider && i + 1 < list.size() && list[i + 1].size() == 1 && list[i + 1].contains(a.begin().key())) continue;
++            apply(a);
++            if (slider) preview_touch();
++            else s_info_sent = {};
++        }
++        s_info_due = true;
++    }
++    // Legend and times take long to build, a moving slider does not need them for every frame. Frames go on until 250 ms
++    // after the last movement, so the last state is always sent.
++    if (s_info_due && Clock::now() - s_info_sent > std::chrono::milliseconds(150)) {
++        s_info_due = false;
++        s_info_sent = Clock::now();
+         Host::event("preview", info());
+     }
+ }
+@@ -221,6 +250,7 @@
+     libvgcode::Mat4x4 v, p;
+     std::memcpy(v.data(), view.data(), 64);
+     std::memcpy(p.data(), proj.data(), 64);
++    libvgcode::ms_set_moving(preview_moving());
+     m_viewer->render(v, p);
+     m_show_marker = m_show_marker || m_viewer->get_view_visible_range()[1] != m_viewer->get_view_full_range()[1];
+     if (receive) {
+@@ -263,6 +293,7 @@
+     for (auto e : m_viewer->get_used_extruders_ids()) used.push_back(e);
+     return {{"loaded", true},
+             {"plate", m_loaded_plate},
++            {"drawn_segments", libvgcode::ms_drawn_segments()},
+             {"layers", zs},
+             {"layer_range", {lr[0], lr[1]}},
+             {"view_range", {vr[0], vr[1]}},

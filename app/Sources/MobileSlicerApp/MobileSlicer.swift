@@ -51,6 +51,9 @@ final class Workspace {
     let printerSync = PrinterSyncStore()
     var printerReview: PrinterSyncReview?
     var pendingPrinterAction: PrinterSyncReview.Purpose?
+    /// "Slicen" was tapped and the user is fixing something on the way there.
+    var resumeSlicing = false
+    var recheckSlice = false
     var syncDocumentID = UUID()
     var checkingPrinter = false
     var writingPrinterSettings = false
