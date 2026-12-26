@@ -1,0 +1,164 @@
+import Foundation
+
+public struct EngineInfo: Decodable, Sendable {
+    public let version, language, error: String
+    public let firstRun: Bool
+}
+
+public enum ModelFormat: String, CaseIterable, Sendable {
+    case stl, threeMF = "3mf", step, obj
+
+    public init?(file: URL) {
+        guard file.isFileURL else { return nil }
+        let ext = file.pathExtension.lowercased()
+        self.init(rawValue: ext == "stp" ? "step" : ext)
+    }
+}
+
+public struct Selection: Codable, Equatable, Sendable {
+    public let obj, inst, vol: Int
+
+    public init(object: Int, instance: Int = -1, volume: Int = -1) {
+        obj = object
+        inst = instance
+        vol = volume
+    }
+}
+
+public struct Project: Decodable, Sendable {
+    public struct Object: Decodable, Sendable {
+        public struct Instance: Decodable, Sendable {
+            public let plate: Int
+            public let printable, outside: Bool
+            public let offset: [Double]
+        }
+
+        public struct Volume: Decodable, Sendable {
+            public let name: String
+            public let extruder: Int
+            public let text, svg: Bool
+        }
+
+        public let name: String
+        public let printable: Bool
+        public let instances: [Instance]
+        public let volumes: [Volume]
+        public let size: [Double]
+        public let extruder, facets: Int
+    }
+
+    public struct Plate: Decodable, Sendable {
+        public let name: String
+        public let count: Int
+        public let locked, outside, sliced: Bool
+    }
+
+    public let project: String
+    public let objects: [Object]
+    public let selection: [Selection]
+    public let plates: [Plate]
+    public let currentPlate: Int
+    public let dirty, canUndo, canRedo, onlyGcode: Bool
+    public let undoName, redoName: String
+    public let canceled: Bool?
+}
+
+public struct Transform: Decodable, Sendable {
+    public let offset, rotation, scale, mirror, size, bboxMin: [Double]
+}
+
+public enum PresetKind: String, Codable, Sendable, CaseIterable {
+    case printer, filament, process = "print"
+}
+
+public struct Preset: Decodable, Sendable {
+    public let name, label: String
+    public let compatible, dirty, system, user, project: Bool
+    public let selected: Bool?
+    public let vendor, color, filamentType, printerModel: String?
+    public let nozzleDiameter: Double?
+    public let bedType: SyncBedTypes?
+}
+
+public struct Presets: Decodable, Sendable {
+    public struct Filament: Decodable, Equatable, Sendable {
+        public let name, label, type, color: String
+        public let compatible: Bool
+        public let mixed: Bool?
+    }
+    public let printer, print, filament: Preset
+    public let filaments: [Filament]
+    public let technology: String
+    public let extruders: Int
+    public let canceled: Bool?
+}
+
+public struct SettingDefinition: Decodable, Sendable {
+    public enum Kind: String, Decodable, Sendable {
+        case float, floats, int, ints, string, strings, percent, percents, point, points, point3
+        case bool, bools, enumeration = "enum", enums, none
+        case floatOrPercent = "float_or_percent", floatsOrPercents = "floats_or_percents"
+        case intGroups = "ints_groups", pointGroups = "points_groups"
+    }
+    public let type: Kind
+    public let label, fullLabel, category, tooltip, sidetext, mode: String
+    public let min, max, maxLiteral: Double?
+    public let enumValues, enumLabels: [String]?
+    public let readonly, nullable, multiline: Bool?
+}
+
+// Settings.cpp serializes even numeric options as text, including units such as "%".
+public enum SettingValue: Codable, Sendable, Equatable {
+    case scalar(String)
+    case vector([String])
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let text = try? c.decode(String.self) { self = .scalar(text) }
+        else { self = .vector(try c.decode([String].self)) }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .scalar(let text): try c.encode(text)
+        case .vector(let values): try c.encode(values)
+        }
+    }
+}
+
+public struct Settings: Decodable, Sendable {
+    public let type: PresetKind
+    public let preset: String
+    public let mode: SettingsMode
+    public let item: String?
+    public let dirty, sysDiff: Set<String>
+    public let values: [String: SettingValue?]
+    public let enabled, visible: [String: Bool]
+    public let labels: [String: String]
+    public let enums: [String: [String]]?
+
+    public func isChanged(_ key: String, index: Int? = nil) -> Bool {
+        if dirty.contains(key) { return true }
+        if let index { return dirty.contains(key + "#" + String(index)) }
+        return dirty.contains { $0.hasPrefix(key + "#") }
+    }
+}
+
+public enum SliceStart: Decodable, Sendable, Equatable {
+    case started, busy, canceled
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let started = try? c.decode(Bool.self) { self = started ? .started : .busy }
+        else if try c.decode([String: Bool].self)["canceled"] == true { self = .canceled }
+        else { throw EngineError.invalidResponse }
+    }
+}
+
+public struct SliceResult: Decodable, Sendable {
+    public let plate: Int
+    public let time, weight, cost, filamentM: Double
+    public let conflict: String?
+    public let warnings: [String]?
+}

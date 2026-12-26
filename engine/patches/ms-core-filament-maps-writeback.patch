@@ -1,0 +1,42 @@
+--- a/Slicer.cpp
++++ b/Slicer.cpp
+@@ -148,6 +148,39 @@
+             Host::event("slice", ev);
++            // Desktop BackgroundSlicingProcess.cpp:413: clear cancel status from a previous canceled
++            // slice, otherwise this plate can never be sliced again until the app restarts.
++            ps->print->restart();
++            if (m_cancel) throw CanceledException();   // canceled just before restart() cleared it
+             ps->print->process();
+             if (m_cancel) throw CanceledException();
++            // Desktop BackgroundSlicingProcess.cpp:261-277: write resolved filament/volume/nozzle maps
++            // back to the plate so slice_info.config, model_settings.config and Sync match the G-code.
++            // Never overwrite user-supplied manual maps (fmmManual / fmmNozzleManual).
++            {
++                std::lock_guard<std::recursive_mutex> lock(core.mutex);
++                if (plate >= 0 && plate < int(p.plates.size())) {
++                    Plate &pl = p.plates[plate];
++                    FilamentMapMode mode = FilamentMapMode::fmmAutoForFlush;
++                    if (const auto *opt = pl.config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode");
++                        opt && opt->value != FilamentMapMode::fmmDefault) {
++                        mode = opt->value;
++                    } else if (const auto *g = core.preset_bundle->project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode")) {
++                        mode = g->value;
++                    }
++                    if (mode < FilamentMapMode::fmmManual) {
++                        const std::vector<int> f_maps = ps->print->get_filament_maps();
++                        if (!f_maps.empty())
++                            pl.config.option<ConfigOptionInts>("filament_map", true)->values = f_maps;
++                        const std::vector<int> f_volume_maps = ps->print->get_filament_volume_maps();
++                        if (!f_volume_maps.empty())
++                            pl.config.option<ConfigOptionInts>("filament_volume_map", true)->values = f_volume_maps;
++                    }
++                    if (mode != FilamentMapMode::fmmNozzleManual) {
++                        const std::vector<int> f_nozzle_maps = ps->print->get_filament_nozzle_maps();
++                        if (!f_nozzle_maps.empty())
++                            pl.config.option<ConfigOptionInts>("filament_nozzle_map", true)->values = f_nozzle_maps;
++                    }
++                }
++            }
+             fs::path out = fs::path(temporary_dir()) / ("plate_" + std::to_string(plate + 1) + ".gcode");
+             // the thumbnails the printer profile asks for (Plater::priv::generate_thumbnails via the thumbnail callback)
+             ThumbScene scene;

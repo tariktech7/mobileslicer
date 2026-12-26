@@ -1,0 +1,4 @@
+module COrcaCore [system] {
+    header "orca_core.h"
+    export *
+}

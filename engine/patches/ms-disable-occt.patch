@@ -1,0 +1,139 @@
+diff --git a/src/libslic3r/CMakeLists.txt b/src/libslic3r/CMakeLists.txt
+index c2c95918..18050751 100644
+--- a/src/libslic3r/CMakeLists.txt
++++ b/src/libslic3r/CMakeLists.txt
+@@ -231,11 +231,9 @@ set(lisbslic3r_sources
+     Format/objparser.hpp
+     Format/SL1.cpp
+     Format/SL1.hpp
+-    Format/STEP.cpp
+     Format/STEP.hpp
+     Format/STL.cpp
+     Format/STL.hpp
+-    Format/svg.cpp
+     Format/svg.hpp
+     Format/ZipperArchiveImport.cpp
+     Format/ZipperArchiveImport.hpp
+@@ -433,7 +431,6 @@ set(lisbslic3r_sources
+     QuadricEdgeCollapse.cpp
+     QuadricEdgeCollapse.hpp
+     Semver.cpp
+-    Shape/TextShape.cpp
+     Shape/TextShape.hpp
+     ShortEdgeCollapse.cpp
+     ShortEdgeCollapse.hpp
+@@ -602,6 +599,9 @@ if (APPLE)
+         )
+ endif ()
+ 
++if (NOT DEFINED MS_ENABLE_STEP OR MS_ENABLE_STEP)
++    list(APPEND lisbslic3r_sources Format/STEP.cpp Format/svg.cpp Shape/TextShape.cpp)
++endif()
+ add_library(libslic3r STATIC ${lisbslic3r_sources}
+     "${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h"
+     ${OpenVDBUtils_SOURCES})
+@@ -618,7 +618,9 @@ cmake_policy(SET CMP0011 NEW)
+ # can't reach it; the default opts its Boost lookup into BoostConfig (CMP0167).
+ set(CMAKE_POLICY_DEFAULT_CMP0167 NEW)
+ find_package(CGAL 6.2 REQUIRED)
+-find_package(OpenCV REQUIRED core)
++if (NOT TARGET opencv_core)
++    find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
++endif()
+ find_package(assimp REQUIRED)
+ unset(CMAKE_POLICY_DEFAULT_CMP0167)
+ cmake_policy(POP)
+@@ -679,13 +681,18 @@ if (ANDROID AND ORCA_DEPS_PREFIX)
+ else ()
+     list(GET CMAKE_PREFIX_PATH 0 _orca_deps_prefix)
+ endif ()
++if (NOT DEFINED MS_ENABLE_STEP OR MS_ENABLE_STEP)
+ set(OpenCASCADE_DIR "${_orca_deps_prefix}/lib/cmake/occt")
+ find_package(OpenCASCADE REQUIRED)
+ target_include_directories(libslic3r SYSTEM PUBLIC ${OpenCASCADE_INCLUDE_DIR})
++endif()
+ 
+ find_package(JPEG REQUIRED)
+-find_package(Draco REQUIRED)
++if (NOT TARGET draco::draco)
++    find_package(Draco REQUIRED)
++endif()
+ 
++if (NOT DEFINED MS_ENABLE_STEP OR MS_ENABLE_STEP)
+ set(OCCT_LIBS
+     TKDESTEP
+     TKDE
+@@ -711,6 +718,9 @@ set(OCCT_LIBS
+     TKMath
+     TKernel
+ )
++else()
++set(OCCT_LIBS "")
++endif()
+ # The CAD kernel is the only consumer of OCCT's ModelingAlgorithms module: TKFillet
+ # (BRepFilletAPI), TKOffset (BRepOffsetAPI) and TKBool, which the other two need.
+ #
+diff --git a/src/libslic3r/Format/STEP.hpp b/src/libslic3r/Format/STEP.hpp
+index 5d18f9e8..bf1ae553 100644
+--- a/src/libslic3r/Format/STEP.hpp
++++ b/src/libslic3r/Format/STEP.hpp
+@@ -1,5 +1,53 @@
+ #ifndef slic3r_Format_STEP_hpp_
+ #define slic3r_Format_STEP_hpp_
++#ifdef MS_DISABLE_OCCT
++#include <boost/filesystem/path.hpp>
++#include <boost/filesystem.hpp>
++#include <atomic>
++#include <functional>
++#include <string>
++#include <vector>
++namespace Slic3r {
++class TriangleMesh; class Model; class ModelObject;
++const int LOAD_STEP_STAGE_READ_FILE = 0;
++const int LOAD_STEP_STAGE_GET_SOLID = 1;
++const int LOAD_STEP_STAGE_GET_MESH  = 2;
++const int LOAD_STEP_STAGE_NUM       = 3;
++const int LOAD_STEP_STAGE_UNIT_NUM  = 5;
++typedef std::function<void(int load_stage, int current, int total, bool& cancel)> ImportStepProgressFn;
++typedef std::function<void(bool isUtf8)> StepIsUtf8Fn;
++extern bool load_step(const char *path, Model *model, bool& is_cancel, double linear_deflection = 0.003, double angle_deflection = 0.5, bool isSplitCompound = false, ImportStepProgressFn proFn = nullptr, StepIsUtf8Fn isUtf8Fn = nullptr, long& mesh_face_num = *(new long(-1)));
++class StepPreProcessor {
++    enum class EncodedType : unsigned char { UTF8, GBK, OTHER };
++public:
++    bool preprocess(const char* path, std::string &output_path);
++    static bool isUtf8File(const char* path);
++    static bool isUtf8(const std::string str);
++private:
++    static bool isGBK(const std::string str);
++    static int preNum(const unsigned char byte);
++    EncodedType m_encode_type = EncodedType::UTF8;
++};
++class Step {
++public:
++    enum class Step_Status { LOAD_SUCCESS, LOAD_ERROR, CANCEL, MESH_SUCCESS, MESH_ERROR };
++    Step(boost::filesystem::path path, ImportStepProgressFn stepFn = nullptr, StepIsUtf8Fn isUtf8Fn = nullptr);
++    Step(std::string path, ImportStepProgressFn stepFn = nullptr, StepIsUtf8Fn isUtf8Fn = nullptr);
++    ~Step();
++    Step_Status load();
++    unsigned int get_triangle_num(double linear_deflection, double angle_deflection);
++    unsigned int get_triangle_num_tbb(double linear_deflection, double angle_deflection);
++    void clean_mesh_data();
++    Step_Status mesh(Model* model, bool& is_cancel, bool isSplitCompound, double linear_deflection = 0.003, double angle_deflection = 0.5);
++    std::atomic<bool> m_stop_mesh{false};
++    void update_process(int load_stage, int current, int total, bool& cancel);
++private:
++    std::string m_path;
++    ImportStepProgressFn m_stepFn;
++    StepIsUtf8Fn m_utf8Fn;
++};
++} // namespace Slic3r
++#else
+ #include "XCAFDoc_DocumentTool.hxx"
+ #include "XCAFApp_Application.hxx"
+ #include "XCAFDoc_ShapeTool.hxx"
+@@ -130,4 +178,5 @@ private:
+ 
+ }; // namespace Slic3r
+ 
++#endif // MS_DISABLE_OCCT
+ #endif /* slic3r_Format_STEP_hpp_ */

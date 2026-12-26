@@ -1,0 +1,109 @@
+import Foundation
+
+/// Installs printer profiles through the core's setup guide (Guide.cpp).
+/// Without this step Orca works with a generic default printer that cannot slice for a Bambu machine.
+public struct PrinterModelInfo: Decodable, Equatable, Identifiable, Sendable {
+    public let model, vendor, nozzleDiameter, nozzleSelected: String
+    public var id: String { model }
+    public var installed: Bool { !nozzleSelected.isEmpty }
+    public var nozzles: [Double] { nozzleDiameter.split(separator: ";").compactMap { Double($0) } }
+}
+
+public enum BambuModel {
+    /// The first three characters of a Bambu serial number name the machine.
+    static let serialPrefixes = [
+        "094": "Bambu Lab H2D", "093": "Bambu Lab H2S", "00M": "Bambu Lab X1 Carbon", "03W": "Bambu Lab X1E",
+        "01P": "Bambu Lab P1S", "01S": "Bambu Lab P1P", "22E": "Bambu Lab P2S",
+        "039": "Bambu Lab A1", "030": "Bambu Lab A1 mini"
+    ]
+
+    /// nil for unknown prefixes. The user then picks the model.
+    public static func name(serial: String) -> String? { serialPrefixes[String(serial.prefix(3)).uppercased()] }
+}
+
+public enum PrinterSetupError: LocalizedError, Sendable {
+    case unknownModel(String), failed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownModel(let model): "Für \(model) gibt es kein Druckerprofil."
+        case .failed(let model): "\(model) konnte nicht eingerichtet werden."
+        }
+    }
+}
+
+extension EngineClient {
+    private struct GuideReply: Decodable, Sendable {
+        let scripts: [String]
+        let close: String?
+    }
+
+    private struct GuideProfile: Decodable, Sendable {
+        struct Filament: Decodable, Sendable {
+            let models: String
+            let selected: Int
+        }
+        struct Response: Decodable, Sendable {
+            let model: [PrinterModelInfo]
+            let filament: [String: Filament]
+        }
+        let response: Response
+    }
+
+    public func printerModels(vendor: String = "BBL") async throws -> [PrinterModelInfo] {
+        try await guideProfile().model.filter { $0.vendor == vendor }
+    }
+
+    /// Installs the model if needed and selects its profile. Printers that are already installed stay installed.
+    /// The nozzle size comes from the printer, 0.4 mm if it is not known.
+    public func setUpPrinter(model: String, nozzle: Double? = nil) async throws -> Presets {
+        let profile = try await guideProfile()
+        guard let info = profile.model.first(where: { $0.model == model }) else { throw PrinterSetupError.unknownModel(model) }
+        if !info.installed {
+            // Both messages replace the whole selection, so the current one is sent along.
+            let models = profile.model.filter { $0.installed || $0.model == model }.map(\.model)
+            let filaments = profile.filament.filter { $0.value.selected == 1 || $0.value.models.contains("[\(model)++") }.map(\.key)
+            try await guide(["command": .string("save_userguide_models"),
+                             "data": .array(models.map { .object(["model": .string($0)]) })])
+            try await guide(["command": .string("save_userguide_filaments"),
+                             "data": .object(["filament": .array(filaments.sorted().map { .string($0) })])])
+            guard try await guide(["command": .string("user_guide_finish")]).close == "ok" else {
+                throw PrinterSetupError.failed(model)
+            }
+        }
+        let size = nozzle.flatMap { value in info.nozzles.first { abs($0 - value) < 0.01 } } ?? 0.4
+        // The list carries no diameter. System profiles are named "<model> <diameter> nozzle".
+        let candidates = try await listPresets(.printer, all: true).filter { $0.printerModel == model && $0.system }
+        guard let preset = candidates.first(where: { $0.name.hasSuffix(" \(size) nozzle") }) else {
+            throw PrinterSetupError.failed(model)
+        }
+        let presets = try await presets()
+        return presets.printer.name == preset.name ? presets : try await selectPreset(.printer, name: preset.name)
+    }
+
+    /// Colours of the 3D view. The core keeps its own copy of the appearance.
+    public func setDarkMode(_ dark: Bool) async throws {
+        let _: JSONValue = try await call("app.appearance", ["dark": .bool(dark)])
+    }
+
+    private func guideProfile() async throws -> GuideProfile.Response {
+        let _: JSONValue = try await call("guide.open", ["page": .string("models_only")])
+        let reply = try await guide(["command": .string("request_userguide_profile")])
+        // The core answers for a web page: HandleStudio({...})
+        guard let script = reply.scripts.first, let start = script.firstIndex(of: "{"), let end = script.lastIndex(of: "}") else {
+            throw EngineError.invalidResponse
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let profile = try? decoder.decode(GuideProfile.self, from: Data(script[start...end].utf8)) else {
+            throw EngineError.invalidResponse
+        }
+        return profile.response
+    }
+
+    @discardableResult
+    private func guide(_ message: [String: JSONValue]) async throws -> GuideReply {
+        let text = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
+        return try await call("guide.message", ["message": .string(text)])
+    }
+}

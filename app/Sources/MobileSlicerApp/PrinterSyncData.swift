@@ -1,0 +1,204 @@
+#if os(iOS)
+import Darwin
+import Foundation
+import Security
+import EngineClient
+import PrinterKit
+
+struct SyncPrinter: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let address: String
+    var name: String
+    var model: String?
+    var modelLabel: String?
+    var bed: SyncBedTypes.Choice?
+    var fingerprint: Data?
+    var reading: PrinterReading?
+}
+
+struct PrinterReading: Codable, Equatable, Sendable {
+    struct Nozzle: Codable, Equatable, Identifiable, Sendable {
+        let id: Int
+        let diameter: Double?
+        let material, flow: String?
+        let current, target: Double?
+    }
+
+    struct AMS: Codable, Equatable, Identifiable, Sendable {
+        let id: Int
+        let nozzle: Int?
+        let humidity: Int?
+        let spools: [SyncSpool]
+    }
+
+    let time: Date
+    let nozzles: [Nozzle]
+    let units: [AMS]
+    let external: [SyncSpool]
+    let status: String?
+    let percent, remainingMinutes: Int?
+    let bedTemperature, chamberTemperature: Double?
+    var spools: [SyncSpool] { units.flatMap(\.spools) + external }
+
+    init(_ state: BambuState, time: Date = .now) {
+        self.time = time
+        var temps = state.nozzles.values.map { nozzle -> Nozzle in
+            let material: String? = switch nozzle.material {
+            case .stainlessSteel: "Edelstahl"
+            case .hardenedSteel: "Gehärteter Stahl"
+            case .tungstenCarbide: "Wolframkarbid"
+            case .other(let value): value
+            case nil: nil as String?
+            }
+            let flow: String? = switch nozzle.flow {
+            case .standard: "Standard"
+            case .high: "Hoher Durchfluss"
+            case .other(let value): value
+            case nil: nil as String?
+            }
+            return Nozzle(id: nozzle.id, diameter: nozzle.diameter, material: material, flow: flow,
+                          current: nozzle.temperature.current, target: nozzle.temperature.target)
+        }
+        if temps.isEmpty, state.nozzle.current != nil || state.nozzle.target != nil {
+            temps = [Nozzle(id: 0, diameter: nil, material: nil, flow: nil,
+                            current: state.nozzle.current, target: state.nozzle.target)]
+        }
+        nozzles = temps.sorted { $0.id < $1.id }
+        units = state.amsUnits.values.sorted { $0.id < $1.id }.map { unit in
+            let spools = unit.trays.values.sorted { $0.id < $1.id }.map { tray in
+                let globalID: Int? = if (128...135).contains(unit.id), tray.id == 0 { unit.id }
+                                     else if (0...25).contains(unit.id), (0...3).contains(tray.id) { unit.id * 4 + tray.id }
+                                     else { nil }
+                let active = globalID.map { id in
+                    state.nozzles.values.contains { $0.activeTray == .ams(id) } || state.activeTray == .ams(id)
+                } ?? false
+                return Self.spool(tray, id: "ams-\(unit.id)-\(tray.id)",
+                                  title: "AMS \(unit.id) · Fach \(tray.id == Int.max ? tray.id : tray.id + 1)",
+                                  nozzle: unit.nozzleID, active: active)
+            }
+            return AMS(id: unit.id, nozzle: unit.nozzleID, humidity: unit.humidityPercent, spools: spools)
+        }
+        if state.externalSpools.isEmpty {
+            external = state.externalSpool.map { tray in
+                [Self.spool(tray, id: "external", title: "Externe Spule", nozzle: nil, active: state.activeTray == .external)]
+            } ?? []
+        } else {
+            external = state.externalSpools.sorted { $0.key < $1.key }.map { nozzle, tray in
+                let active = state.nozzles[nozzle]?.activeTray == .external
+                    || (state.activeTray == .external && state.activeNozzleID == nozzle)
+                return Self.spool(tray, id: "external-\(nozzle)", title: "Externe Spule", nozzle: nozzle, active: active)
+            }
+        }
+        status = switch state.printStatus {
+        case .idle: "Bereit"
+        case .preparing: "Bereitet vor"
+        case .slicing: "Slicet"
+        case .running: "Druckt"
+        case .paused: "Pausiert"
+        case .finished: "Druck beendet"
+        case .failed: "Druckfehler"
+        case .unknown, nil: nil
+        }
+        percent = state.progressPercent
+        remainingMinutes = state.remainingMinutes
+        bedTemperature = state.bed.current
+        chamberTemperature = state.chamber.current
+    }
+
+    private static func spool(_ tray: BambuState.Tray, id: String, title: String, nozzle: Int?, active: Bool) -> SyncSpool {
+        let occupancy: SyncSpool.Occupancy
+        if let empty = tray.isEmpty { occupancy = empty ? .empty : .occupied }
+        else if active || tray.material?.isEmpty == false || tray.presetID?.isEmpty == false { occupancy = .occupied }
+        else { occupancy = .unknown }
+        // Physical presence wins. Zero on a spool without a valid measured amount is unknown.
+        let unmeasured = occupancy == .occupied && (tray.remainingPercent ?? 0) == 0 && (tray.remainingGrams ?? 0) == 0
+        return SyncSpool(id: id, title: title, nozzleID: nozzle, occupancy: occupancy, material: tray.material,
+                         presetID: tray.presetID, color: tray.color.flatMap {
+                             $0.alpha == 0 ? nil : SyncColor(red: $0.red, green: $0.green, blue: $0.blue)
+                         },
+                         percent: unmeasured ? nil : tray.remainingPercent, grams: unmeasured ? nil : tray.remainingGrams,
+                         active: active)
+    }
+}
+
+struct PrinterCredentials: Codable, Sendable, CustomStringConvertible, CustomReflectable {
+    let serial, code: String
+    var description: String { "Druckerzugang" }
+    var customMirror: Mirror { Mirror(self, children: [Mirror.Child]()) }
+}
+
+enum PrinterSyncIssue: LocalizedError, Sendable {
+    case address, serial, code, noStatus, missingCredentials, storage, interrupted, changedReading
+
+    var errorDescription: String? {
+        switch self {
+        case .address: "Gib eine gültige IPv4- oder IPv6-Adresse ein."
+        case .serial: "Die Seriennummer darf nur aus Buchstaben und Ziffern bestehen."
+        case .code: "Gib den LAN-Zugangscode vom Druckerdisplay ein."
+        case .noStatus: "Der Drucker hat keinen Status gemeldet. Prüfe Seriennummer und Netzwerk."
+        case .missingCredentials: "Der Druckerzugang fehlt im Schlüsselbund. Füge den Drucker erneut hinzu."
+        case .storage: "Der Druckerzugang konnte nicht im iOS-Schlüsselbund gespeichert oder gelesen werden."
+        case .interrupted: "Die Verbindung wurde getrennt."
+        case .changedReading: "Die Filamentbelegung hat sich geändert. Prüfe den neuen Vorschlag."
+        }
+    }
+
+    static func validate(address: String, credentials: PrinterCredentials) throws {
+        var ipv4 = in_addr(), ipv6 = in6_addr()
+        guard !address.utf8.contains(0), address.withCString({
+            inet_pton(AF_INET, $0, &ipv4) == 1 || inet_pton(AF_INET6, $0, &ipv6) == 1
+        }) else { throw Self.address }
+        guard !credentials.serial.isEmpty, credentials.serial.utf8.count <= 64,
+              credentials.serial.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+              }) else { throw Self.serial }
+        guard !credentials.code.isEmpty, credentials.code.utf8.count <= 64,
+              !credentials.code.utf8.contains(where: { $0 <= 32 || $0 == 127 }) else { throw Self.code }
+    }
+}
+
+enum PrinterKeychain {
+    private static func query(_ id: UUID) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "MobileSlicer") + ".printer-sync",
+         kSecAttrAccount as String: id.uuidString,
+         kSecAttrSynchronizable as String: false]
+    }
+
+    static func save(_ credentials: PrinterCredentials, id: UUID) throws {
+        let data = try JSONEncoder().encode(credentials)
+        var item = query(id)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            guard SecItemUpdate(query(id) as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess else {
+                throw PrinterSyncIssue.storage
+            }
+        } else if status != errSecSuccess { throw PrinterSyncIssue.storage }
+    }
+
+    static func load(_ id: UUID) throws -> PrinterCredentials {
+        var item = query(id)
+        item[kSecReturnData as String] = true
+        item[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(item as CFDictionary, &result)
+        if status == errSecItemNotFound { throw PrinterSyncIssue.missingCredentials }
+        guard status == errSecSuccess, let bytes = result as? Data,
+              let credentials = try? JSONDecoder().decode(PrinterCredentials.self, from: bytes) else {
+            throw PrinterSyncIssue.storage
+        }
+        return credentials
+    }
+}
+
+func syncNozzleTitle(_ id: Int?) -> String {
+    switch id {
+    case 0: "Düse rechts"
+    case 1: "Düse links"
+    case let id?: "Düse \(id)"
+    case nil: "Düse nicht zugeordnet"
+    }
+}
+#endif

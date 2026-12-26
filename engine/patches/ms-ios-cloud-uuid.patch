@@ -1,0 +1,13 @@
+# Guard gethostuuid() on iOS (unavailable in iPhoneOS SDK; falls back to wxGetHostName()).
+# Applied to the staged build copy upstream/slic3r/Utils/OrcaCloudServiceAgent.cpp.
+--- a/src/slic3r/Utils/OrcaCloudServiceAgent.cpp
++++ b/src/slic3r/Utils/OrcaCloudServiceAgent.cpp
+@@ -313,7 +313,7 @@
+         }
+         return result;
+     }
+-#elif defined(__APPLE__)
++#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+     // gethostuuid() returns the hardware-tied host UUID (same value as
+     // "Hardware UUID" in System Information). It persists across OS
+     // reinstalls and kernel updates. Do NOT use sysctl kern.uuid — that

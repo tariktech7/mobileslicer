@@ -1,0 +1,576 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+@preconcurrency import OpenGLES
+import EngineClient
+
+// State shared by window placements. The bookkeeping lock never wraps GL calls.
+final class ViewportCommandGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: UUID?
+    func claim(_ id: UUID) -> Bool {
+        lock.withLock {
+            guard last != id else { return false }
+            last = id
+            return true
+        }
+    }
+}
+
+/// Dedizierter OpenGL-ES-3-Zeichenthread (analog GLSurfaceView auf Android).
+/// Alle `orca_gl_*`- und `orca_vp_*`-Aufrufe laufen ausschließlich auf diesem Thread,
+/// damit der Hauptthread niemals auf `core.mutex` blockiert (z. B. während `Host::ask`).
+private final class OrcaRenderThread: @unchecked Sendable {
+    // The core has one viewport for the whole process. When SwiftUI replaces the view,
+    // the old thread must finish its frame before the new one creates GL objects.
+    private static let coreAccess = NSLock()
+    private static let ownerLock = NSLock()
+    nonisolated(unsafe) private static var owner: UUID?
+    private let identity = UUID()
+    private let condition = NSCondition()
+    private var jobs: [@Sendable () -> Void] = []
+    private var stopped = false
+    private var paused = false
+    private var thread: Thread?
+
+    private var context: EAGLContext?
+    private weak var layer: CAEAGLLayer?
+    private var framebuffer: GLuint = 0
+    private var colorBuffer: GLuint = 0
+    private var depthStencilBuffer: GLuint = 0
+    private var drawableWidth: Int32 = 0
+    private var drawableHeight: Int32 = 0
+    private var targetWidth: Int32 = 0
+    private var targetHeight: Int32 = 0
+    private var uiScale: Float = 2.0
+    private var glInitialized = false
+    private var initialZoomDone = false
+    private var isPreview = false
+    private var previewPlate: Int32 = 0
+    private var needsDraw = false
+    private var sizeDirty = false
+
+    func start(layer: CAEAGLLayer) {
+        condition.lock()
+        self.layer = layer
+        if thread != nil {
+            condition.unlock()
+            return
+        }
+        let t = Thread { [self] in loop() }
+        t.name = "MobileSlicer.gl"
+        t.qualityOfService = .userInteractive
+        thread = t
+        Self.ownerLock.withLock { Self.owner = identity }
+        condition.unlock()
+        t.start()
+    }
+
+    private func enqueue(_ job: @escaping @Sendable () -> Void) {
+        condition.lock()
+        if !stopped {
+            jobs.append(job)
+            condition.signal()
+        }
+        condition.unlock()
+    }
+
+    func updateSize(width: Int32, height: Int32, scale: Float, layer: CAEAGLLayer) {
+        condition.lock()
+        self.layer = layer
+        let changed = (width != targetWidth || height != targetHeight || scale != uiScale)
+        targetWidth = width
+        targetHeight = height
+        uiScale = scale
+        if changed {
+            sizeDirty = true
+            needsDraw = true
+        }
+        condition.signal()
+        condition.unlock()
+    }
+
+    func updateMode(preview: Bool, plate: Int32) {
+        enqueue { [self] in
+            let changed = (preview != isPreview || plate != previewPlate)
+            isPreview = preview
+            previewPlate = plate
+            if changed, glInitialized {
+                OrcaViewportBridge.setPreview(on: preview, plate: plate)
+            }
+            requestRenderLocked()
+        }
+    }
+
+    func requestRender() {
+        condition.lock()
+        needsDraw = true
+        condition.signal()
+        condition.unlock()
+    }
+
+    func pause() {
+        condition.lock()
+        paused = true
+        needsDraw = false
+        jobs.append { [self] in
+            OrcaViewportBridge.setBackground(true)
+            if let context, EAGLContext.setCurrent(context) {
+                glFinish()
+            }
+        }
+        condition.signal()
+        condition.unlock()
+    }
+
+    func resume() {
+        condition.lock()
+        paused = false
+        jobs.append {
+            OrcaViewportBridge.setBackground(false)
+        }
+        needsDraw = true
+        condition.signal()
+        condition.unlock()
+    }
+
+    func shutdown() {
+        condition.lock()
+        stopped = true
+        needsDraw = false
+        condition.signal()
+        condition.unlock()
+    }
+
+    private var isDragging = false
+
+    func beginOneFinger(x: Double, y: Double, allowDrag: Bool) {
+        enqueue { [self] in
+            if allowDrag {
+                isDragging = OrcaViewportBridge.dragStart(x: x, y: y)
+            } else {
+                isDragging = false
+            }
+            requestRenderLocked()
+        }
+    }
+
+    func moveOneFinger(x: Double, y: Double, dx: Double, dy: Double) {
+        enqueue { [self] in
+            if isDragging {
+                OrcaViewportBridge.dragMove(x: x, y: y)
+            } else {
+                OrcaViewportBridge.orbit(dx: dx, dy: dy)
+            }
+            requestRenderLocked()
+        }
+    }
+
+    func endOneFinger(onDragFinished: (@Sendable (String?) -> Void)?) {
+        enqueue { [self] in
+            if isDragging {
+                let result = OrcaViewportBridge.dragEnd()
+                isDragging = false
+                if let onDragFinished {
+                    DispatchQueue.main.async { onDragFinished(result) }
+                }
+            }
+            requestRenderLocked()
+        }
+    }
+
+    func perform(_ op: @escaping @Sendable () -> Void) {
+        enqueue { [self] in
+            op()
+            requestRenderLocked()
+        }
+    }
+
+    private func requestRenderLocked() {
+        condition.lock()
+        needsDraw = true
+        condition.signal()
+        condition.unlock()
+    }
+
+    private func loop() {
+        while true {
+            var batch: [@Sendable () -> Void] = []
+            var doDraw = false
+            var doResize = false
+            var w: Int32 = 0, h: Int32 = 0, scale: Float = 2.0
+            var isStopped = false
+            var isPaused = false
+
+            condition.lock()
+            while jobs.isEmpty && !stopped && (!needsDraw || paused) {
+                condition.wait()
+            }
+            isStopped = stopped
+            isPaused = paused
+            if !jobs.isEmpty {
+                batch = jobs
+                jobs.removeAll(keepingCapacity: true)
+            }
+            if !isStopped && !isPaused && needsDraw {
+                doDraw = true
+                doResize = sizeDirty
+                w = targetWidth
+                h = targetHeight
+                scale = uiScale
+                needsDraw = false
+                sizeDirty = false
+            }
+            condition.unlock()
+
+            Self.coreAccess.lock()
+            defer { Self.coreAccess.unlock() }
+            if isStopped || !Self.ownerLock.withLock({ Self.owner == identity }) {
+                cleanupGL()
+                return
+            }
+            for job in batch { job() }
+            if doDraw && !isPaused && w > 1 && h > 1 {
+                let keepDrawing = renderFrame(width: w, height: h, scale: scale, resize: doResize)
+                if keepDrawing {
+                    requestRenderLocked()
+                }
+            }
+        }
+    }
+
+    private func ensureContext() -> EAGLContext? {
+        guard OrcaViewportBridge.isAvailable else { return nil }
+        if context == nil {
+            context = EAGLContext(api: .openGLES3)
+        }
+        guard let context, EAGLContext.setCurrent(context) else { return nil }
+        if !glInitialized {
+            OrcaViewportBridge.glCreated()
+            OrcaViewportBridge.setUIScale(uiScale)
+            OrcaViewportBridge.setPreview(on: isPreview, plate: previewPlate)
+            glInitialized = true
+        }
+        return context
+    }
+
+    private func destroyBuffersLocked() {
+        if colorBuffer != 0 { glDeleteRenderbuffers(1, &colorBuffer); colorBuffer = 0 }
+        if depthStencilBuffer != 0 { glDeleteRenderbuffers(1, &depthStencilBuffer); depthStencilBuffer = 0 }
+        if framebuffer != 0 { glDeleteFramebuffers(1, &framebuffer); framebuffer = 0 }
+        drawableWidth = 0
+        drawableHeight = 0
+    }
+
+    private func cleanupGL() {
+        guard let context, EAGLContext.setCurrent(context) else {
+            framebuffer = 0; colorBuffer = 0; depthStencilBuffer = 0
+            return
+        }
+        glFinish()
+        destroyBuffersLocked()
+        EAGLContext.setCurrent(nil)
+        self.context = nil
+        glInitialized = false
+        initialZoomDone = false
+    }
+
+    private func renderFrame(width: Int32, height: Int32, scale: Float, resize: Bool) -> Bool {
+        guard let context = ensureContext(), let eaglLayer = layer else { return false }
+        if resize || framebuffer == 0 || drawableWidth != width || drawableHeight != height {
+            destroyBuffersLocked()
+            glGenFramebuffers(1, &framebuffer)
+            glBindFramebuffer(GLenum(GL_FRAMEBUFFER), framebuffer)
+
+            glGenRenderbuffers(1, &colorBuffer)
+            glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
+            context.renderbufferStorage(Int(GL_RENDERBUFFER), from: eaglLayer)
+            glFramebufferRenderbuffer(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_RENDERBUFFER), colorBuffer)
+
+            // 24 Bit Tiefe + 8 Bit Stencil (fuer Auswahlrahmen / Konturen im Kern)
+            glGenRenderbuffers(1, &depthStencilBuffer)
+            glBindRenderbuffer(GLenum(GL_RENDERBUFFER), depthStencilBuffer)
+            glRenderbufferStorage(GLenum(GL_RENDERBUFFER), GLenum(GL_DEPTH24_STENCIL8), width, height)
+            glFramebufferRenderbuffer(GLenum(GL_FRAMEBUFFER), GLenum(GL_DEPTH_STENCIL_ATTACHMENT), GLenum(GL_RENDERBUFFER), depthStencilBuffer)
+
+            let status = glCheckFramebufferStatus(GLenum(GL_FRAMEBUFFER))
+            if status != GLenum(GL_FRAMEBUFFER_COMPLETE) {
+                NSLog("[OrcaGL] Unvollstaendiger Framebuffer: 0x%x", status)
+                destroyBuffersLocked()
+                return false
+            }
+
+            drawableWidth = width
+            drawableHeight = height
+            OrcaViewportBridge.setUIScale(scale)
+            OrcaViewportBridge.glResize(width: width, height: height)
+        }
+
+        if !initialZoomDone {
+            OrcaViewportBridge.zoomTo("bed")
+            initialZoomDone = true
+        }
+
+        glBindFramebuffer(GLenum(GL_FRAMEBUFFER), framebuffer)
+        glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
+        let dirty = OrcaViewportBridge.glDraw()
+        // The core may bind its own renderbuffers; present needs ours.
+        glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
+        context.presentRenderbuffer(Int(GL_RENDERBUFFER))
+        return dirty
+    }
+}
+
+/// OpenGL-ES-3-Zeichenfläche auf Basis von `CAEAGLLayer` + eigenem `OrcaRenderThread`.
+/// UIKit-Zugriffe bleiben auf dem Hauptthread; GL-/Kern-Aufrufe laufen nie auf dem Hauptthread.
+final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
+    override class var layerClass: AnyClass { CAEAGLLayer.self }
+
+    private var renderer = OrcaRenderThread()
+    private var attached = false
+    private var draggingObject = false
+    private var lastPanPoint: CGPoint = .zero
+    private var lastPinchScale: CGFloat = 1.0
+    private var observers: [NSObjectProtocol] = []
+
+    var isPreview = false
+    var previewPlate: Int32 = 0
+    var onSelectionChanged: (@Sendable (String?) -> Void)?
+    var onDragFinished: (@Sendable (String?) -> Void)?
+    var allowObjectDrag = true
+    var allowPick = true
+    var painting = false
+
+    private var eaglLayer: CAEAGLLayer { layer as! CAEAGLLayer }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        commonInit()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        isMultipleTouchEnabled = true
+        eaglLayer.isOpaque = true
+        eaglLayer.drawableProperties = [
+            kEAGLDrawablePropertyRetainedBacking: false,
+            kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8
+        ]
+        contentScaleFactor = UIScreen.main.scale
+
+        let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
+        oneFingerPan.minimumNumberOfTouches = 1
+        oneFingerPan.maximumNumberOfTouches = 1
+        addGestureRecognizer(oneFingerPan)
+
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.delegate = self
+        addGestureRecognizer(twoFingerPan)
+
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        addGestureRecognizer(tap)
+
+        // Hintergrund-Lebenszyklus: iOS beendet Apps, die im Hintergrund OpenGL nutzen.
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.renderer.pause() }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.renderer.pause() }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.renderer.resume() }
+        })
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.renderer.resume() }
+        })
+
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil, attached {
+            renderer.shutdown()
+            renderer = OrcaRenderThread()
+            attached = false
+        } else if window != nil {
+            attached = true
+            renderer.start(layer: eaglLayer)
+            renderer.updateMode(preview: isPreview, plate: previewPlate)
+            pushSize()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        contentScaleFactor = window?.screen.scale ?? UIScreen.main.scale
+        pushSize()
+    }
+
+    private func pushSize() {
+        let scale = contentScaleFactor
+        let w = Int32(max(1, Int((bounds.width * scale).rounded())))
+        let h = Int32(max(1, Int((bounds.height * scale).rounded())))
+        renderer.updateSize(width: w, height: h, scale: Float(scale), layer: eaglLayer)
+    }
+
+    func updateMode(preview: Bool, plate: Int32) {
+        isPreview = preview
+        previewPlate = plate
+        renderer.updateMode(preview: preview, plate: plate)
+    }
+
+    func setNeedsRender() {
+        renderer.requestRender()
+    }
+
+    // Gleichzeitiges Verschieben (2 Finger) und Zoomen (Pinch) erlauben
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        let a = gestureRecognizer is UIPinchGestureRecognizer
+        let b = otherGestureRecognizer is UIPinchGestureRecognizer
+        let c = (gestureRecognizer as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2
+        let d = (otherGestureRecognizer as? UIPanGestureRecognizer)?.minimumNumberOfTouches == 2
+        return (a && d) || (b && c)
+    }
+
+    private func toPixels(_ p: CGPoint) -> (Double, Double) {
+        let s = Double(contentScaleFactor)
+        return (Double(p.x) * s, Double(p.y) * s)
+    }
+
+    @objc private func handleOneFingerPan(_ gr: UIPanGestureRecognizer) {
+        guard OrcaViewportBridge.isAvailable else { return }
+        let p = gr.location(in: self)
+        let (px, py) = toPixels(p)
+        let s = Double(contentScaleFactor)
+
+        switch gr.state {
+        case .began:
+            lastPanPoint = p
+            renderer.beginOneFinger(x: px, y: py, allowDrag: !isPreview && allowObjectDrag)
+        case .changed:
+            let dx = Double(p.x - lastPanPoint.x) * s
+            let dy = Double(p.y - lastPanPoint.y) * s
+            lastPanPoint = p
+            renderer.moveOneFinger(x: px, y: py, dx: dx, dy: dy)
+        case .ended, .cancelled, .failed:
+            let cb = onDragFinished
+            renderer.endOneFinger(onDragFinished: cb)
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTwoFingerPan(_ gr: UIPanGestureRecognizer) {
+        guard OrcaViewportBridge.isAvailable else { return }
+        let t = gr.translation(in: self)
+        let s = Double(contentScaleFactor)
+        let dx = Double(t.x) * s
+        let dy = Double(t.y) * s
+        gr.setTranslation(.zero, in: self)
+        renderer.perform {
+            OrcaViewportBridge.pan(dx: dx, dy: dy)
+        }
+    }
+
+    @objc private func handlePinch(_ gr: UIPinchGestureRecognizer) {
+        guard OrcaViewportBridge.isAvailable else { return }
+        if gr.state == .began {
+            lastPinchScale = gr.scale
+            return
+        }
+        let factor = Double(gr.scale / max(0.01, lastPinchScale))
+        lastPinchScale = gr.scale
+        let (px, py) = toPixels(gr.location(in: self))
+        renderer.perform {
+            OrcaViewportBridge.zoom(factor: factor, x: px, y: py)
+        }
+    }
+
+    @objc private func handleTap(_ gr: UITapGestureRecognizer) {
+        guard OrcaViewportBridge.isAvailable, !isPreview, allowPick else { return }
+        let (px, py) = toPixels(gr.location(in: self))
+        if painting {
+            let finished = onDragFinished
+            renderer.perform {
+                guard OrcaViewportBridge.paintTap(x: px, y: py), let finished else { return }
+                DispatchQueue.main.async { finished(nil) }
+            }
+            return
+        }
+        let callback = onSelectionChanged
+        renderer.perform {
+            let picked = OrcaViewportBridge.pick(x: px, y: py)
+            if let callback {
+                DispatchQueue.main.async { callback(picked) }
+            }
+        }
+    }
+
+    func submit(_ command: ViewportCommand, gate: ViewportCommandGate) {
+        renderer.perform {
+            guard gate.claim(command.id) else { return }
+            switch command.action {
+            case .orientation(let name): OrcaViewportBridge.setView(name)
+            case .wholePlate: OrcaViewportBridge.zoomTo("bed")
+            default:
+                if let payload = try? command.action.previewJSON() {
+                    OrcaViewportBridge.setPreviewOptions(json: payload)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        renderer.shutdown()
+        let nc = NotificationCenter.default
+        observers.forEach(nc.removeObserver)
+        observers.removeAll()
+    }
+}
+
+/// SwiftUI-Einbindung fuer `OrcaGLView`.
+struct OrcaViewportView: UIViewRepresentable {
+    var isPreview: Bool
+    var plate: Int32
+    var renderToken: Int
+    var onSelectionChanged: (@Sendable (String?) -> Void)?
+    var onDragFinished: (@Sendable (String?) -> Void)?
+    var allowObjectDrag = true
+    var allowPick = true
+    var painting = false
+    var command: ViewportCommand? = nil
+    var commandGate: ViewportCommandGate? = nil
+
+    func makeUIView(context: Context) -> OrcaGLView {
+        let view = OrcaGLView(frame: .zero)
+        view.onSelectionChanged = onSelectionChanged
+        view.onDragFinished = onDragFinished
+        view.updateMode(preview: isPreview, plate: plate)
+        return view
+    }
+
+    func updateUIView(_ uiView: OrcaGLView, context: Context) {
+        uiView.onSelectionChanged = onSelectionChanged
+        uiView.onDragFinished = onDragFinished
+        uiView.allowObjectDrag = allowObjectDrag
+        uiView.allowPick = allowPick
+        uiView.painting = painting
+        uiView.updateMode(preview: isPreview, plate: plate)
+        if let command, let commandGate { uiView.submit(command, gate: commandGate) }
+        uiView.setNeedsRender()
+    }
+
+    static func dismantleUIView(_ uiView: OrcaGLView, coordinator: ()) { uiView.stop() }
+}
+#endif

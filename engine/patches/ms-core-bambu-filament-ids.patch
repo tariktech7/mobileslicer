@@ -1,0 +1,169 @@
+--- a/ProjectIO.cpp
++++ b/ProjectIO.cpp
+@@ -3,8 +3,12 @@
+ // document the user picked.
+ #include <cstdio>
+ #include <fstream>
++#include <unordered_map>
+ #include <unistd.h>
+ #include <boost/filesystem.hpp>
++#include <boost/log/trivial.hpp>
++#include <boost/nowide/fstream.hpp>
++#include <nlohmann/json.hpp>
+ 
+ #include "Core.hpp"
+ #include "Host.hpp"
+@@ -20,6 +24,8 @@
+ #include "libslic3r/GCode/GCodeProcessor.hpp"
+ #include "libslic3r/GCode/GCodeStatistics.hpp"
+ #include "libslic3r/MeshBoolean.hpp"
++#include "libslic3r/Print.hpp"
++#include "libslic3r/Utils.hpp"
+ #include "slic3r/GUI/I18N.hpp"
+ 
+ using namespace Slic3r;
+@@ -39,6 +45,89 @@
+ 
+ const unsigned THUMBNAIL_3MF = 512;   // Plater.cpp THUMBNAIL_SIZE_3MF
+ const int      PLATE_ALL_IDX = -2;    // PartPlate.hpp
++
++// Mirror BBLPrinterAgent.cpp:42-67: translate Orca content-addressed filament IDs to Bambu catalog
++// IDs (e.g. OFoiVqVM -> GFA00) using printers/bambu_filament_ids.json for sliced BBL print files.
++std::string to_bambu_filament_id(const std::string &orca_filament_id)
++{
++    static const std::unordered_map<std::string, std::string> to_bambu = [] {
++        std::unordered_map<std::string, std::string> m;
++        const std::string path = resources_dir() + "/printers/bambu_filament_ids.json";
++        try {
++            boost::nowide::ifstream file(path);
++            if (!file.is_open()) {
++                BOOST_LOG_TRIVIAL(warning) << "Bambu filament id map not found, ids pass through untranslated: " << path;
++                return m;
++            }
++            nlohmann::json doc;
++            file >> doc;
++            for (const auto &[orca_id, row] : doc.at("filaments").items()) {
++                m.emplace(orca_id, row.at("bambu_id").get<std::string>());
++            }
++        } catch (const std::exception &e) {
++            BOOST_LOG_TRIVIAL(error) << "Bambu filament id map unreadable, ids pass through untranslated: " << e.what();
++            m.clear();
++        }
++        return m;
++    }();
++    auto it = to_bambu.find(orca_filament_id);
++    return it != to_bambu.end() ? it->second : orca_filament_id;
++}
++
++// Mirror Plater::priv::generate_first_layer_bbox (Plater.cpp:14329) so Metadata/plate_N.json is
++// written for sliced plates in .gcode.3mf archives.
++PlateBBoxData plate_first_layer_bbox(int plate_idx, Print &print, const GCodeProcessorResult &result)
++{
++    PlateBBoxData bboxdata;
++    std::vector<BBoxData> &id_bboxes = bboxdata.bbox_objs;
++    BoundingBoxf bbox_all;
++    const Plate &pl = Plater::get().plates[plate_idx];
++    const PrintSequence seq = pl.config.has("print_sequence")
++        ? pl.config.opt_enum<PrintSequence>("print_sequence")
++        : print.config().print_sequence.value;
++    bboxdata.is_seq_print = (seq == PrintSequence::ByObject);
++    bboxdata.first_extruder = int(print.get_tool_ordering().first_extruder());
++    bboxdata.bed_type = bed_type_to_gcode_string(print.config().curr_bed_type.value);
++    bboxdata.first_layer_time = float(result.initial_layer_time);
++    if (const auto *opt_nozzle = print.config().option<ConfigOptionFloats>("nozzle_diameter");
++        opt_nozzle && !opt_nozzle->values.empty()) {
++        const size_t ext = (bboxdata.first_extruder >= 0 && size_t(bboxdata.first_extruder) < opt_nozzle->values.size())
++            ? size_t(bboxdata.first_extruder) : 0;
++        bboxdata.nozzle_diameter = float(opt_nozzle->values[ext]);
++    }
++    const Vec3d orig = Plater::get().plate_origin(plate_idx);
++    const Vec2d orig2d{orig.x(), orig.y()};
++    for (PrintObject *obj : print.objects()) {
++        BBoxData data;
++        auto bb_scaled = obj->get_first_layer_bbox(data.area, data.layer_height, data.name);
++        auto bb = unscaled(bb_scaled);
++        bb.min -= orig2d;
++        bb.max -= orig2d;
++        bbox_all.merge(bb);
++        data.area *= (SCALING_FACTOR * SCALING_FACTOR);
++        data.id = obj->id().id;
++        data.bbox = {bb.min.x(), bb.min.y(), bb.max.x(), bb.max.y()};
++        id_bboxes.emplace_back(std::move(data));
++    }
++    if (print.has_wipe_tower()) {
++        const auto wt_corners = print.first_layer_wipe_tower_corners();
++        if (wt_corners.size() >= 3) {
++            BoundingBox bb_scaled = {wt_corners[0], wt_corners[2]};
++            auto bb = unscaled(bb_scaled);
++            bb.min -= orig2d;
++            bb.max -= orig2d;
++            bbox_all.merge(bb);
++            BBoxData data;
++            data.name = "wipe_tower";
++            data.id = plate_idx + 1000;
++            data.bbox = {bb.min.x(), bb.min.y(), bb.max.x(), bb.max.y()};
++            id_bboxes.emplace_back(std::move(data));
++        }
++    }
++    if (bbox_all.defined)
++        bboxdata.bbox_all = {bbox_all.min.x(), bbox_all.min.y(), bbox_all.max.x(), bbox_all.max.y()};
++    return bboxdata;
++}
+ 
+ // the per plate thumbnails Plater::export_3mf makes (lit iso, unlit iso, top, top picking)
+ struct PlateThumbs
+@@ -72,7 +161,19 @@
+         d->plate_index = i;
+         d->plate_name = pl.name;
+         d->plate_thumbnail.load_from(thumbs.lit[i]);
++        // Desktop PartPlate.cpp:7561: copy plate filament_maps so bbs_3mf.cpp:8792 writes the
++        // plate's resolved/manual map into slice_info.config instead of falling back to global config.
++        if (const auto *fm = pl.config.option<ConfigOptionInts>("filament_map"); fm && !fm->values.empty())
++            d->filament_maps = fm->values;
+         d->config.apply(pl.config);
++        // Desktop PartPlate initializes filament_map_mode on every plate; bbs_3mf.cpp:8504 only writes
++        // filament_map_mode / filament_maps / filament_volume_maps in model_settings.config when set.
++        if (d->config.option("filament_map_mode") == nullptr) {
++            FilamentMapMode eff_mode = FilamentMapMode::fmmAutoForFlush;
++            if (const auto *g = Core::get().preset_bundle->project_config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode"))
++                eff_mode = g->value;
++            d->config.option<ConfigOptionEnum<FilamentMapMode>>("filament_map_mode", true)->value = eff_mode;
++        }
+         if (thumbs.no_light[i].is_valid()) d->no_light_thumbnail_file = "valid_no_light";
+         if (thumbs.top[i].is_valid()) d->top_file = "valid_top";
+         if (thumbs.pick[i].is_valid()) d->pick_file = "valid_pick";
+@@ -157,14 +258,31 @@
+     auto *nozzle = dynamic_cast<const ConfigOptionFloats *>(cfg.option("nozzle_diameter"));
+     auto *filament_ids = dynamic_cast<const ConfigOptionStrings *>(cfg.option("filament_ids"));
+     std::string printer_model_id = bundle.printers.get_edited_preset().get_printer_type(&bundle);
+-    for (PlateData *d : plates) {
++    // Desktop Plater.cpp:20545: Bambu printers read tray_info_idx in slice_info.config and only know
++    // their own catalog IDs; keep Orca IDs in project .3mf and project_settings.config for reloading.
++    const bool translate_bambu_ids = bundle.is_bbl_vendor() && (strategy & SaveStrategy::WithGcode);
++    for (size_t i = 0; i < plates.size(); ++i) {
++        PlateData *d = plates[i];
+         d->printer_model_id = printer_model_id;
+         if (nozzle) d->nozzle_diameters = nozzle->serialize();
++        if ((strategy & SaveStrategy::WithGcode) && d->is_sliced_valid && i < bboxes.size()) {
++            PlateSlice *ps = Slicer::get().slice(int(i));
++            if (ps && ps->valid && ps->print) {
++                std::lock_guard<std::mutex> l(Slicer::get().result_mutex);
++                *bboxes[i] = plate_first_layer_bbox(int(i), *ps->print, ps->result);
++            }
++        }
+         for (auto &f : d->slice_filaments_info) {
+             std::string display_type;
+             f.type = cfg.get_filament_type(display_type, f.id);
+-            f.filament_id = filament_ids ? filament_ids->get_at(f.id) : "";
+-            f.color = filament_color ? filament_color->get_at(f.id) : "#FFFFFF";
++            f.filament_id = (filament_ids && !filament_ids->values.empty()) ? filament_ids->get_at(f.id) : "";
++            if (translate_bambu_ids)
++                f.filament_id = to_bambu_filament_id(f.filament_id);
++            f.color = (filament_color && !filament_color->values.empty()) ? filament_color->get_at(f.id) : "#FFFFFF";
++            if (i < bboxes.size()) {
++                bboxes[i]->filament_ids.push_back(f.id);
++                bboxes[i]->filament_colors.push_back(f.color);
++            }
+         }
+     }
+     bool ok = store_bbs_3mf(sp);

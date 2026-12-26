@@ -1,0 +1,232 @@
+#if os(iOS)
+import SwiftUI
+import EngineClient
+
+@Observable @MainActor
+final class EditorState {
+    struct TransformDraft: Equatable {
+        let tool: TransformTool
+        let target: Selection
+        let initial: [Double]
+        var fields: [String]
+        var axis = TransformAxis.x
+        var editedAxis = TransformAxis.x
+        var locked = true
+    }
+
+    var busy = false
+    var transform: TransformDraft?
+    var gizmo = EditingGizmo.none
+    var cutPlane: CutPlane?
+    var cutHeight = ""
+    var keepUpper = true
+    var keepLower = true
+    var cutAsParts = false
+    var paint: PaintState?
+    var paintKind: PaintKind?
+    var preview: ToolpathPreview?
+    var viewportCommand: ViewportCommand?
+    let commandGate = ViewportCommandGate()
+    var changedSinceSlice = false
+    var problem: String?
+    var panel: EditorSheet?
+}
+
+enum EditorSheet: String, Identifiable {
+    case objects, plates, more, filaments, legend, calibration
+    var id: String { rawValue }
+}
+
+@MainActor
+extension Workspace {
+    var hasToolpaths: Bool {
+        guard !editor.changedSinceSlice, !slicing, let project else { return false }
+        return project.onlyGcode || (project.plates.indices.contains(project.currentPlate) &&
+            project.plates[project.currentPlate].sliced)
+    }
+
+    func invalidateEditorPreview() {
+        lastSlice = nil
+        editor.preview = nil
+        editor.changedSinceSlice = true
+    }
+
+    var editingAvailable: Bool {
+        engine != nil && project != nil && !editor.busy && !slicing && !loading && !writingPrinterSettings && !checkingPrinter
+    }
+
+    var editTarget: Selection? {
+        guard let project, project.selection.count == 1, let selected = project.selection.first,
+              project.objects.indices.contains(selected.obj) else { return nil }
+        let object = project.objects[selected.obj]
+        let index = selected.inst >= 0 ? selected.inst :
+            object.instances.firstIndex { $0.plate == project.currentPlate } ?? 0
+        guard object.instances.indices.contains(index) else { return nil }
+        return Selection(object: selected.obj, instance: index, volume: selected.vol)
+    }
+
+    @discardableResult
+    func editProject(changed: Bool = true, _ action: @MainActor (EngineClient) async throws -> Project) async -> Bool {
+        guard editingAvailable, let engine else { return false }
+        editor.busy = true
+        editor.problem = nil
+        defer { editor.busy = false }
+        do {
+            let result = try await action(engine)
+            guard result.canceled != true else { return false }
+            acceptEdit(result, changed: changed)
+            return true
+        } catch { editor.problem = error.localizedDescription; return false }
+    }
+
+    func acceptEdit(_ result: Project, changed: Bool) {
+        if changed {
+            invalidateEditorPreview()
+        } else if project?.currentPlate != result.currentPlate {
+            lastSlice = nil
+            editor.preview = nil
+        }
+        project = result
+        renderToken &+= 1
+    }
+
+    func selectEditorItem(_ item: Selection?) async {
+        guard editor.transform == nil, editor.gizmo == .none else { return }
+        await editProject(changed: false) { try await $0.select(item.map { [$0] } ?? []) }
+    }
+
+    func pickEditorItem(_ json: String?) async {
+        guard area == .edit, editingAvailable, let json, editor.transform == nil else { return }
+        do {
+            let hit = try ViewportPick(json: json)
+            if let face = hit.face, editor.gizmo == .lay {
+                if await editProject({ try await $0.layOnFace(face) }) { await closeEditorGizmo() }
+            } else if editor.gizmo == .none {
+                if let plate = hit.plate, plate >= 0, project?.currentPlate != plate {
+                    await editProject(changed: false) { engine in
+                        _ = try await engine.selectPlate(plate)
+                        return try await engine.select(hit.selection.map { [$0] } ?? [])
+                    }
+                } else {
+                    await selectEditorItem(hit.selection)
+                }
+            }
+        } catch { editor.problem = error.localizedDescription }
+    }
+
+    func refreshAfterViewportDrag(_ json: String?) async {
+        if editor.paintKind != nil, let engine {
+            // A finished stroke. The core reports no object for it.
+            do { acceptEdit(try await engine.project(), changed: true) }
+            catch { editor.problem = error.localizedDescription }
+            return
+        }
+        guard let json, let engine, area == .edit else { return }
+        do {
+            if editor.gizmo == .cut {
+                editor.cutPlane = try await engine.cutPlane()
+                if let z = editor.cutPlane?.z { editor.cutHeight = Self.editNumber(z) }
+                renderToken &+= 1
+            } else if !json.isEmpty {
+                acceptEdit(try await engine.project(), changed: true)
+            }
+        } catch { editor.problem = error.localizedDescription }
+    }
+
+    func beginTransform(_ tool: TransformTool) async {
+        guard editingAvailable, let engine, let target = editTarget else { return }
+        editor.busy = true
+        editor.problem = nil
+        defer { editor.busy = false }
+        do {
+            let values = tool.initial(try await engine.absoluteTransform(target))
+            guard values.count == 3 else { throw EngineError.invalidResponse }
+            editor.transform = EditorState.TransformDraft(tool: tool, target: target, initial: values,
+                                                          fields: values.map(Self.editNumber))
+        } catch { editor.problem = error.localizedDescription }
+    }
+
+    func finishTransform() async {
+        guard let draft = editor.transform, draft.target == editTarget else {
+            editor.problem = "Die Objektauswahl hat sich geändert."
+            return
+        }
+        do {
+            let values = try draft.tool.values(draft.fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
+            if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
+                editor.transform = nil
+            }
+        } catch { editor.problem = "Gib eine gültige Zahl ein. Skalierungen müssen größer als null sein." }
+    }
+
+    func openEditorGizmo(_ gizmo: EditingGizmo) async {
+        guard editingAvailable, let engine, editTarget != nil else { return }
+        editor.busy = true
+        editor.problem = nil
+        defer { editor.busy = false; renderToken &+= 1 }
+        do {
+            try await engine.setGizmo(gizmo)
+            editor.gizmo = gizmo
+            if gizmo == .cut {
+                editor.keepUpper = true
+                editor.keepLower = true
+                editor.cutAsParts = false
+                let plane = try await engine.cutPlane()
+                guard plane.valid, let z = plane.z else { throw EngineError.core("Kein schneidbares Objekt ausgewählt.") }
+                editor.cutPlane = plane
+                editor.cutHeight = Self.editNumber(z)
+            }
+        } catch {
+            if (try? await engine.setGizmo(.none)) != nil { editor.gizmo = .none }
+            editor.problem = error.localizedDescription
+        }
+    }
+
+    func closeEditorGizmo() async {
+        guard !editor.busy, editor.gizmo != .none, let engine else { return }
+        editor.busy = true
+        defer { editor.busy = false; renderToken &+= 1 }
+        do {
+            try await engine.setGizmo(.none)
+            editor.gizmo = .none
+            editor.cutPlane = nil
+            editor.paint = nil
+            editor.paintKind = nil
+        } catch { editor.problem = error.localizedDescription }
+    }
+
+    func finishCut() async {
+        guard let z = Double(editor.cutHeight.replacingOccurrences(of: ",", with: ".")), z.isFinite,
+              let plane = editor.cutPlane, let minimum = plane.minZ, let maximum = plane.maxZ,
+              minimum < z, z < maximum else {
+            editor.problem = "Gib eine Schnitthöhe zwischen Unter- und Oberkante ein."
+            return
+        }
+        let options = (editor.keepUpper, editor.keepLower, editor.cutAsParts)
+        if await editProject({ try await $0.cut(height: z, upper: options.0, lower: options.1, asParts: options.2) }) {
+            await closeEditorGizmo()
+        }
+    }
+
+    func importAdditionalModels(_ urls: [URL]) async {
+        let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        if await editProject({ try await $0.importModels(urls) }) { area = .edit }
+    }
+
+    /// Writes the project as 3MF and hands it to the share sheet.
+    func saveProject() async {
+        guard editingAvailable, let engine else { return }
+        let name = (project?.project ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "-")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent((name.isEmpty ? "Projekt" : name) + ".3mf")
+        if await editProject(changed: false, { try await $0.save(to: file) }), engine === self.engine {
+            shareURL = file
+            showShare = true
+        }
+    }
+
+    static func editNumber(_ value: Double) -> String {
+        String(format: "%.4f", value)
+    }
+}
+#endif

@@ -1,0 +1,161 @@
+#if os(iOS)
+import SwiftUI
+import EngineClient
+
+@MainActor
+struct PrinterAddSheet: View {
+    let store: PrinterSyncStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var address = ""
+    @State private var serial = ""
+    @State private var code = ""
+    @State private var problem: String?
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Bambu LAN") {
+                    TextField("Name (optional)", text: $name)
+                    TextField("IP-Adresse", text: $address).keyboardType(.URL)
+                    TextField("Seriennummer", text: $serial).textInputAutocapitalization(.characters)
+                    SecureField("LAN-Zugangscode", text: $code)
+                    Text("Seriennummer und LAN-Zugangscode findest du am Drucker. Der Abgleich funktioniert im erreichbaren Heimnetz.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.autocorrectionDisabled().disabled(store.testing)
+                if let problem { Section { Label(problem, systemImage: "exclamationmark.circle") } }
+                Section {
+                    if store.testing { ProgressView("Verbindung wird geprüft …").frame(minHeight: 44) }
+                    else {
+                        Button("Verbindung testen und speichern") { test() }
+                            .frame(minHeight: 44).disabled(address.isEmpty || serial.isEmpty || code.isEmpty)
+                    }
+                }
+            }
+            .navigationTitle("Drucker hinzufügen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { task?.cancel(); store.cancelTest(); dismiss() }
+                }
+            }
+            .alert("Druckerzertifikat prüfen", isPresented: Binding(
+                get: { store.certificate != nil },
+                set: { _ in }
+            ), presenting: store.certificate) { _ in
+                Button("Ablehnen", role: .cancel) { store.answerCertificate(false) }
+                Button("Fingerabdruck bestätigen") { store.answerCertificate(true) }
+            } message: { certificate in
+                Text("Bestätige diesen SHA-256-Fingerabdruck nur, wenn er zu deinem Drucker gehört.\n\n\(certificate.fingerprint.description)")
+            }
+        }
+        .interactiveDismissDisabled(store.testing)
+        .onDisappear { task?.cancel(); code = "" }
+    }
+
+    private func test() {
+        problem = nil
+        task = Task {
+            do {
+                try await store.add(name: name, address: address, serial: serial, code: code)
+                code = ""
+                dismiss()
+            } catch is CancellationError {
+                return
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// One searchable list for both physical settings: the installed plate and the printer model.
+@MainActor
+struct PrinterChoiceSheet<Item: Identifiable>: View {
+    let title: String
+    let label: (Item) -> String
+    let selected: Item.ID?
+    let load: @MainActor () async throws -> [Item]
+    let choose: @MainActor (Item) -> Void
+    @State private var items: [Item] = []
+    @State private var query = ""
+    @State private var problem: String?
+    @State private var loading = true
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                    Button("Erneut versuchen") { Task { await reload() } }
+                } else if loading {
+                    ProgressView("Wird geladen …")
+                } else {
+                    ForEach(items.filter { query.isEmpty || label($0).localizedStandardContains(query) }) { item in
+                        Button {
+                            choose(item)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(label(item))
+                                Spacer()
+                                if selected == item.id { Image(systemName: "checkmark") }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            .accessibilityAddTraits(selected == item.id ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
+            }
+        }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        problem = nil
+        loading = true
+        defer { loading = false }
+        do { items = try await load() }
+        catch is CancellationError { return }
+        catch { problem = error.localizedDescription }
+    }
+}
+
+@MainActor
+struct PrinterModelSheet: View {
+    let engine: EngineClient
+    let selected: String?
+    let choose: @MainActor (String) -> Void
+
+    var body: some View {
+        PrinterChoiceSheet(title: "Druckermodell", label: { (item: PrinterModelInfo) in item.model }, selected: selected,
+                           load: { try await engine.printerModels() }, choose: { choose($0.model) })
+    }
+}
+
+@MainActor
+struct PrinterPlateSheet: View {
+    let store: PrinterSyncStore
+    let engine: EngineClient
+    let printer: SyncPrinter
+
+    var body: some View {
+        PrinterChoiceSheet(title: "Verbaute Druckplatte", label: { (item: SyncBedTypes.Choice) in item.label },
+                           selected: printer.bed?.id, load: {
+            guard let labels = try await engine.schema()["curr_bed_type"]?.enumLabels, !labels.isEmpty else {
+                throw EngineError.invalidResponse
+            }
+            return labels.enumerated().map { SyncBedTypes.Choice(value: $0.offset + 1, label: $0.element) }
+        }, choose: { store.setBed($0, for: printer.id) })
+    }
+}
+#endif

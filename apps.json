@@ -1,0 +1,36 @@
+{
+  "name": "MobileSlicer",
+  "subtitle": "3D-Druck-Slicer für iPhone und iPad",
+  "iconURL": "https://raw.githubusercontent.com/tariktech7/mobileslicer/main/app/Icon/AppIcon.png",
+  "website": "https://github.com/tariktech7/mobileslicer",
+  "tintColor": "#2EAD6B",
+  "apps": [
+    {
+      "name": "MobileSlicer",
+      "bundleIdentifier": "com.dadoit.mobileslicer",
+      "developerName": "tariktech7",
+      "subtitle": "Slicer auf Basis von OrcaSlicer",
+      "localizedDescription": "Testversion. STL und 3MF öffnen, bearbeiten, slicen und als Druckdatei teilen. Auf Basis von OrcaSlicer, kein Produkt von Bambu Lab.",
+      "iconURL": "https://raw.githubusercontent.com/tariktech7/mobileslicer/main/app/Icon/AppIcon.png",
+      "tintColor": "#2EAD6B",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.0.4",
+          "buildVersion": "4",
+          "date": "2026-12-26",
+          "localizedDescription": "Der H2D wird automatisch erkannt und eingerichtet, Slicen funktioniert dadurch. 3D-Ansicht im Dunkelmodus, neues App-Symbol.",
+          "size": 99811003,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.4/MobileSlicer.ipa"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "MobileSlicer liest den Druckerstatus und die Filamentbelegung im lokalen Netzwerk."
+        }
+      }
+    }
+  ]
+}

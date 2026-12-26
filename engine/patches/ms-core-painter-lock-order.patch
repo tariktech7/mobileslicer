@@ -1,0 +1,25 @@
+--- a/Painter.cpp
++++ b/Painter.cpp
+@@ -390,11 +390,13 @@
+ // GLGizmoFdmSupports / Seam / MmuSegmentation / FuzzySkin::update_model_object
+ void Painter::stroke_end()
+ {
++    // Same order as the paint.* commands (core lock first, held to the end): the stroke ends on the render thread while
++    // a command may hold the core lock and wait for m_mutex, which would freeze both.
++    std::unique_lock<std::recursive_mutex> core(Core::get().mutex);
+     std::lock_guard<std::mutex> l(m_mutex);
+     if (!m_stroking) return;
+     m_stroking = false;
+     m_has_last = false;
+-    std::unique_lock<std::recursive_mutex> core(Core::get().mutex);
+     Plater &p = Plater::get();
+     Model &m = p.model();
+     if (m_obj < 0 || m_obj >= int(m.objects.size())) return;
+@@ -419,7 +421,6 @@
+     }
+     if (updated) {
+         mo->invalidate_bounding_box();
+-        core.unlock();
+         p.changed();
+     }
+ }

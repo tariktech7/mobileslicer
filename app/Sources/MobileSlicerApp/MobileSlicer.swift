@@ -1,0 +1,721 @@
+#if os(iOS)
+import SwiftUI
+import UniformTypeIdentifiers
+import EngineClient
+import PrinterKit
+
+@main @MainActor
+struct MobileSlicer: App {
+    var body: some Scene {
+        WindowGroup { WorkspaceView() }
+    }
+}
+
+enum Area: String, CaseIterable {
+    case projects = "Projekte", edit = "Bearbeiten", settings = "Einstellungen"
+    case preview = "Vorschau", printer = "Drucker"
+
+    var icon: String {
+        switch self {
+        case .projects: "folder"
+        case .edit: "cube"
+        case .settings: "slider.horizontal.3"
+        case .preview: "square.3.layers.3d"
+        case .printer: "printer"
+        }
+    }
+}
+
+private enum Appearance: String, CaseIterable {
+    case system = "System", light = "Hell", dark = "Dunkel"
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+}
+
+@Observable @MainActor
+final class Workspace {
+    var area = Area.projects
+    var sidebar = true
+    var panel = "Prozess"
+    var choosing = false
+    var loading = false
+    var fileName: String?
+    var problem: String?
+    var project: Project?
+    let printerSync = PrinterSyncStore()
+    var printerReview: PrinterSyncReview?
+    var pendingPrinterAction: PrinterSyncReview.Purpose?
+    var syncDocumentID = UUID()
+    var checkingPrinter = false
+    var writingPrinterSettings = false
+    var profileModel: String?
+    var settingUpPrinter: String?
+    var choosingPrinterModel = false
+    var matchingPrinter = false
+    var printerProfileOutdated = false
+    var chosenModel: String?
+    var engine: EngineClient?
+    let editor = EditorState()
+
+    // Kern-Start, Slicing, Vorschau & Export (Auftrag 11)
+    let dialogs = EngineDialogCenter()
+    var booting = false
+    var bootMessage = ""
+    var slicing = false
+    var slicePercent = 0
+    var sliceStatus = ""
+    var lastSlice: SliceResult?
+    var renderToken = 0
+    var shareURL: URL?
+    var showShare = false
+    var settings: SettingsStore
+
+    init(engine: EngineClient? = nil) {
+        self.engine = engine
+        settings = SettingsStore(engine: engine)
+        dialogs.onNotice = { [weak self] text in
+            self?.problem = text
+        }
+    }
+
+    func startEngineIfAvailable() async {
+        guard engine == nil, !booting,
+              let transport = OrcaCoreFactory.makeTransport(),
+              let resources = OrcaCoreFactory.bundledResourcesURL() else { return }
+        booting = true
+        let dataURL: URL
+        do {
+            dataURL = try OrcaCoreFactory.dataDirectoryURL()
+        } catch {
+            booting = false
+            problem = error.localizedDescription
+            return
+        }
+        let firstRun = OrcaCoreFactory.isFirstRun(dataURL: dataURL)
+        bootMessage = firstRun ? "Profile werden beim ersten Start vorbereitet …" : "Engine wird gestartet …"
+        let host = EngineHost(
+            event: { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.handle(event)
+                }
+            },
+            ask: { [dialogs] question in
+                dialogs.askBlocking(question)
+            }
+        )
+        do {
+            let client = try await EngineClient(
+                transport: transport,
+                resources: resources,
+                data: dataURL,
+                language: "de",
+                host: host
+            )
+            engine = client
+            settings = SettingsStore(engine: client)
+            booting = false
+            bootMessage = ""
+            if let loaded = try? await client.project() {
+                project = loaded
+                renderToken &+= 1
+            }
+        } catch {
+            booting = false
+            bootMessage = ""
+            problem = error.localizedDescription
+        }
+    }
+
+    private func handle(_ event: EngineEvent) {
+        switch event {
+        case .callAfter:
+            if let engine { Task { try? await engine.drainCallbacks() } }
+        case .project(let updated):
+            project = updated
+            renderToken &+= 1
+        case .progress(let percent, let text):
+            bootMessage = percent > 0 ? "\(text) (\(percent) %)" : text
+        case .sliceStarted:
+            slicing = true
+            slicePercent = 0
+            sliceStatus = "Slicen …"
+        case .sliceProgress(_, let percent, let text):
+            slicing = true
+            slicePercent = percent
+            sliceStatus = text
+        case .sliceDone(let result):
+            lastSlice = result
+            editor.changedSinceSlice = false
+            slicePercent = 100
+            sliceStatus = "Fertig"
+            renderToken &+= 1
+        case .sliceError(_, let text), .sliceEmpty(_, let text):
+            problem = text
+            slicing = false
+        case .sliceCanceled:
+            slicing = false
+            sliceStatus = "Abgebrochen"
+        case .sliceFinished:
+            slicing = false
+            if let engine {
+                Task {
+                    if let updated = try? await engine.project() { project = updated }
+                    renderToken &+= 1
+                }
+            }
+        case .other(let kind, let data) where kind == "preview":
+            editor.preview = try? ToolpathPreview.decode(data)
+        case .presets, .sliceWarning, .other:
+            break
+        }
+    }
+
+    func open(_ url: URL) async {
+        guard !loading, !writingPrinterSettings, !editor.busy, !slicing else { return }
+        editor.transform = nil
+        await closeEditorGizmo()
+        area = .projects
+        problem = nil
+        guard ModelFormat(file: url) != nil else {
+            problem = EngineError.invalidFile.errorDescription
+            return
+        }
+        fileName = url.lastPathComponent
+        guard let engine else { return }
+        loading = true
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            loading = false
+        }
+        do {
+            let loaded = try await engine.open(url)
+            guard loaded.canceled != true else { return }
+            syncDocumentID = UUID()
+            printerReview = nil
+            project = loaded
+            lastSlice = nil
+            editor.preview = nil
+            editor.changedSinceSlice = false
+            settings.projectChanged()
+            area = .edit
+            renderToken &+= 1
+            await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
+        } catch { problem = error.localizedDescription }
+    }
+
+    func startSlice(checked: Bool = false) async {
+        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy,
+              editor.transform == nil, editor.gizmo == .none, !matchingPrinter else { return }
+        // Without a real printer profile Orca only reports a cryptic G-code error.
+        if let current = try? await engine.presets().printer, current.printerModel?.isEmpty ?? true {
+            choosingPrinterModel = true
+            return
+        }
+        if !checked, await needsPrinterReview(.slice) { return }
+        slicing = true
+        slicePercent = 0
+        sliceStatus = "Slicen …"
+        do {
+            let state = try await engine.slice(plate: project?.currentPlate ?? 0)
+            if state != .started { slicing = false }
+        } catch {
+            slicing = false
+            problem = error.localizedDescription
+        }
+    }
+
+    func cancelSlice() async {
+        guard let engine, slicing else { return }
+        _ = try? await engine.cancelSlice()
+    }
+
+    func exportSliced3MF(checked: Bool = false) async {
+        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
+        if !checked, await needsPrinterReview(.export) { return }
+        let plate = project?.currentPlate ?? 0
+        let baseName = (project?.project.isEmpty == false ? project!.project : "druck") + ".gcode.3mf"
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(baseName)
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try await engine.export(.sliced3MF(plate: plate), to: dest)
+            shareURL = dest
+            showShare = true
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+}
+
+struct Palette {
+    let scheme: ColorScheme
+    private func tone(_ light: Int, _ dark: Int) -> Color {
+        let rgb = scheme == .dark ? dark : light
+        return Color(red: Double(rgb >> 16) / 255, green: Double(rgb >> 8 & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
+    var background: Color { tone(0xF3F4F2, 0x0E110F) }
+    var surface: Color { tone(0xFFFFFF, 0x171B18) }
+    var canvas: Color { tone(0xE6EAE5, 0x121614) }
+    var ink: Color { tone(0x121613, 0xEFF3F0) }
+    var secondary: Color { tone(0x4B544D, 0xA4AEA6) }
+    var accent: Color { tone(0x1B7F4B, 0x2EAD6B) }
+    var onAccent: Color { tone(0xFFFFFF, 0x08170F) }
+    var soft: Color { tone(0xE1F1E8, 0x162E21) }
+    var control: Color { tone(0xEAEDE9, 0x212722) }
+    var border: Color { tone(0xD5DBD4, 0x2C342E) }
+}
+
+@MainActor
+private struct WorkspaceView: View {
+    @State private var model = Workspace()
+    @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage("editor.pin.area") private var pinArea = ""
+    @AppStorage("editor.pin.large") private var pinLarge = false
+    @AppStorage("editor.pin.corner") private var pinCorner = 1
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.scenePhase) private var scenePhase
+    private var colors: Palette { Palette(scheme: scheme) }
+    private var formats: [UTType] {
+        (ModelFormat.allCases.map(\.rawValue) + ["stp"]).compactMap { UTType(filenameExtension: $0) }
+    }
+
+    var body: some View {
+        ZStack {
+            GeometryReader { proxy in
+                if widthClass == .regular && proxy.size.width >= 760 {
+                    tablet
+                } else {
+                    phone
+                }
+            }
+            EngineDialogOverlay(center: model.dialogs)
+        }
+        .background(colors.background.ignoresSafeArea())
+        .foregroundStyle(colors.ink)
+        .tint(colors.accent)
+        .preferredColorScheme(appearance.scheme)
+        .task { await model.startEngineIfAvailable() }
+        .task(id: PreviewVisibility(engine: model.engine.map { ObjectIdentifier($0) }, visible: previewIsVisible)) {
+            guard let engine = model.engine, !Task.isCancelled else { return }
+            do { try await engine.setPreviewVisible(previewIsVisible) }
+            catch { if !Task.isCancelled { model.editor.problem = error.localizedDescription } }
+        }
+        .onChange(of: model.settings.contentRevision) { _, _ in
+            model.invalidateEditorPreview()
+            model.renderToken &+= 1
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { model.printerSync.setActive(true) }
+            if phase == .background { model.printerSync.setActive(false) }
+        }
+        .onChange(of: model.printerSetupKey, initial: true) { _, _ in model.matchPrinterProfile() }
+        .task(id: "\(model.engine != nil) \(scheme == .dark)") {
+            guard let engine = model.engine else { return }
+            try? await engine.setDarkMode(scheme == .dark)
+            model.renderToken &+= 1
+        }
+        .sheet(isPresented: $model.choosingPrinterModel) {
+            if let engine = model.engine {
+                PrinterModelSheet(engine: engine, selected: model.profileModel) { model.choosePrinterModel($0) }
+            }
+        }
+        .onAppear { if scenePhase == .active { model.printerSync.setActive(true) } }
+        .onDisappear { model.printerSync.setActive(false) }
+        .sheet(item: $model.printerReview, onDismiss: { model.continueAfterPrinterReview() }) { review in
+            PrinterSyncReviewView(review: review) { decision in
+                try await model.finishPrinterReview(review, decision: decision)
+            }
+            .overlay { EngineDialogOverlay(center: model.dialogs) }
+        }
+        .fileImporter(isPresented: $model.choosing, allowedContentTypes: formats,
+                      allowsMultipleSelection: model.area == .edit) { result in
+            switch result {
+            case .success(let urls):
+                if model.area == .edit, model.project?.objects.isEmpty == false {
+                    Task { await model.importAdditionalModels(urls) }
+                } else if model.area == .edit, let first = urls.first {
+                    // Nothing is open yet: the first file becomes the project, the others join it.
+                    Task {
+                        await model.open(first)
+                        if model.problem == nil, urls.count > 1 {
+                            await model.importAdditionalModels(Array(urls.dropFirst()))
+                        }
+                    }
+                } else if let url = urls.first {
+                    Task { await model.open(url) }
+                }
+            case .failure(let error): model.problem = error.localizedDescription
+            }
+        }
+        .sheet(item: Binding(get: { model.editor.panel }, set: { model.editor.panel = $0 })) { panel in
+            EditorSheetView(model: model, panel: panel)
+        }
+        .sheet(isPresented: $model.showShare) {
+            if let url = model.shareURL {
+                ShareSheet(items: [url])
+            }
+        }
+        .onOpenURL { url in Task { await model.open(url) } }
+        .alert("Hinweis", isPresented: Binding(
+            get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }
+        )) { Button("OK") { model.problem = nil } } message: { Text(model.problem ?? "") }
+    }
+
+    private var phone: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(model.area.rawValue).font(.title2.bold())
+                Spacer()
+                if model.area == .projects { options }
+                if model.area == .edit { editorHistory }
+            }
+            .frame(minHeight: 52).padding(.horizontal, 16).background(colors.surface)
+            bootBanner
+            if model.area == .settings {
+                Divider()
+                pinnedPlacement(ProcessSettingsView(store: model.settings, project: model.project)
+                    .id(ObjectIdentifier(model.settings)))
+            } else {
+                pinnedPlacement(content())
+            }
+            Divider()
+            HStack(spacing: 0) {
+                ForEach(Area.allCases, id: \.self) { area in
+                    navigation(area, compact: true)
+                }
+            }
+            .background(colors.surface.ignoresSafeArea(edges: .bottom))
+        }
+    }
+
+    private var tablet: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { model.sidebar.toggle() } label: {
+                    Image(systemName: "sidebar.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("Seitenleiste umschalten")
+                ForEach([Area.edit, .preview, .printer, .projects], id: \.self) { area in
+                    navigation(area, compact: false)
+                }
+                Spacer(minLength: 0)
+                if model.slicing {
+                    Button("Abbrechen") { Task { await model.cancelSlice() } }
+                } else {
+                    Button("Slicen") { Task { await model.startSlice() } }
+                        .disabled(model.engine == nil || (model.project?.objects.isEmpty ?? true))
+                }
+                Button("Export") { Task { await model.exportSliced3MF() } }
+                    .disabled(model.engine == nil || !model.hasToolpaths)
+                options
+            }
+            .padding(.horizontal, 12).frame(minHeight: 56).background(colors.surface)
+            Divider()
+            bootBanner
+            HStack(spacing: 0) {
+                if model.sidebar {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Picker("Seitenleiste", selection: $model.panel) {
+                            ForEach(["Drucker", "Prozess", "Objekte"], id: \.self) { Text($0) }
+                        }.pickerStyle(.segmented).frame(minHeight: 44).padding(.horizontal, 12)
+                        Divider()
+                        if model.panel == "Prozess" {
+                            ProcessSettingsView(store: model.settings, project: model.project, sidebar: true)
+                                .id(ObjectIdentifier(model.settings))
+                        } else if model.panel == "Drucker" {
+                            Button {
+                                navigate(.printer)
+                            } label: {
+                                Label(model.printerSync.selected?.name ?? "Drucker hinzufügen", systemImage: "printer")
+                                    .frame(minHeight: 44)
+                            }.padding(16)
+                            Spacer(minLength: 0)
+                        } else {
+                            EditorObjectList(model: model)
+                        }
+                    }
+                    .frame(width: 320).background(colors.surface)
+                    Divider()
+                }
+                pinnedPlacement(content(tablet: true))
+            }
+        }
+        .onChange(of: model.area, initial: true) { _, _ in
+            if model.area == .settings {
+                model.sidebar = true
+                model.panel = "Prozess"
+                model.area = .edit
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bootBanner: some View {
+        if model.booting {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(model.bootMessage.isEmpty ? "Engine wird gestartet …" : model.bootMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(colors.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(colors.soft)
+        } else if let printer = model.settingUpPrinter {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("\(printer) wird eingerichtet. Das dauert beim ersten Mal etwas.")
+                    .font(.subheadline)
+                    .foregroundStyle(colors.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(colors.soft)
+        }
+    }
+
+    private var options: some View {
+        Menu {
+            Picker("Darstellung", selection: $appearance) {
+                ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue) }
+            }
+        } label: {
+            Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("App-Optionen")
+    }
+
+    private func navigation(_ area: Area, compact: Bool) -> some View {
+        let selected = model.area == area
+        return Button { navigate(area) } label: {
+            VStack(spacing: 3) {
+                if compact { Image(systemName: area.icon).font(.system(size: 21)) }
+                Text(area.rawValue).font(.system(size: compact ? 13 : 15, weight: selected ? .semibold : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.82)
+            }
+            .foregroundStyle(selected ? colors.accent : colors.secondary)
+            .padding(.horizontal, compact ? 0 : 10)
+            .frame(maxWidth: compact ? .infinity : nil, minHeight: compact ? 62 : 44)
+            .background(selected && !compact ? colors.soft : .clear, in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.editor.busy)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private struct PreviewVisibility: Equatable {
+        let engine: ObjectIdentifier?
+        let visible: Bool
+    }
+
+    private var showsFullViewport: Bool {
+        model.engine != nil && OrcaViewportBridge.isAvailable &&
+            (model.area == .edit || (model.area == .preview && model.hasToolpaths))
+    }
+
+    private var previewIsVisible: Bool {
+        model.hasToolpaths && (model.area == .preview || (!showsFullViewport && pinArea == Area.preview.rawValue))
+    }
+
+    private func navigate(_ area: Area) {
+        guard model.area != area else { return }
+        Task {
+            if model.area == .edit {
+                model.editor.transform = nil
+                await model.closeEditorGizmo()
+                guard model.editor.gizmo == .none else { return }
+            }
+            model.area = area
+            if !pinArea.isEmpty && (area == .edit || (area == .preview && model.hasToolpaths)) {
+                pinArea = area.rawValue
+            }
+        }
+    }
+
+    private var editorHistory: some View {
+        HStack(spacing: 0) {
+            Button { Task { await model.editProject { try await $0.undo() } } } label: {
+                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Rückgängig").disabled(model.project?.canUndo != true)
+            Button { Task { await model.editProject { try await $0.redo() } } } label: {
+                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Wiederholen").disabled(model.project?.canRedo != true)
+        }.disabled(!model.editingAvailable || model.editor.transform != nil || model.editor.gizmo != .none)
+    }
+
+    @ViewBuilder
+    private func pinnedPlacement<V: View>(_ view: V) -> some View {
+        let preview = pinArea == Area.preview.rawValue
+        if !showsFullViewport, model.area != .preview, model.engine != nil, OrcaViewportBridge.isAvailable,
+           pinArea == Area.edit.rawValue || (preview && model.hasToolpaths) {
+            view.safeAreaInset(edge: (pinCorner & 2) == 0 ? .top : .bottom, spacing: 0) {
+                PinnedEditorViewport(model: model, preview: preview, large: $pinLarge, corner: $pinCorner,
+                                     open: { navigate(preview ? .preview : .edit) }, close: { pinArea = "" })
+                    .frame(maxWidth: .infinity, alignment: (pinCorner & 1) == 0 ? .leading : .trailing)
+                    .padding(6)
+            }
+        } else {
+            view
+        }
+    }
+
+    private func editorSurface(tablet: Bool) -> some View {
+        let preview = model.area == .preview
+        let inspector = model.editor.transform != nil || model.editor.gizmo != .none
+        let toolbar = ViewportToolbar(model: model, pinned: pinArea == model.area.rawValue, togglePin: {
+            pinArea = pinArea == model.area.rawValue ? "" : model.area.rawValue
+        })
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if tablet && !preview && !inspector {
+                    EditorToolsView(model: model, vertical: true).background(colors.surface)
+                }
+                EditorViewport(model: model, preview: preview)
+                    .overlay(alignment: .topTrailing) {
+                        if preview { ToolpathControls(model: model, toolbar: toolbar) }
+                        else { toolbar.padding(8) }
+                    }
+            }
+            if !preview && inspector {
+                ScrollView { EditorInspector(model: model) }
+                    .frame(maxHeight: 250).background(colors.surface)
+            } else {
+                if !tablet && !preview { EditorToolsView(model: model) }
+                actionBar
+            }
+            if let problem = model.editor.problem, model.editor.panel == nil {
+                HStack {
+                    Label(problem, systemImage: "exclamationmark.circle").font(.footnote)
+                    Spacer(minLength: 0)
+                    Button { model.editor.problem = nil } label: {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Hinweis schließen")
+                }.padding(.leading, 12).background(colors.surface)
+            }
+        }
+    }
+
+    private func content(tablet: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            if model.area == .printer {
+                PrinterSyncView(store: model.printerSync, engine: model.engine, profileModel: model.profileModel,
+                                settingUp: model.matchingPrinter, chooseModel: { model.choosePrinterModel($0) }) {
+                    Task { _ = await model.needsPrinterReview(.filaments) }
+                }
+            } else if showsFullViewport {
+                editorSurface(tablet: tablet)
+            } else {
+                ScrollView {
+                    VStack(spacing: 14) {
+                        if model.loading {
+                            ProgressView("Datei wird geöffnet …")
+                        } else {
+                            Image(systemName: model.area.icon).font(.system(size: 42, weight: .light))
+                                .foregroundStyle(colors.accent).frame(width: 84, height: 84)
+                                .background(colors.soft, in: RoundedRectangle(cornerRadius: 18))
+                                .accessibilityHidden(true)
+                            Text(headline).font(.title2.bold())
+                            Text(detail).font(.body).foregroundStyle(colors.secondary)
+                            if model.engine == nil && !model.booting {
+                                Label("Engine nicht enthalten", systemImage: "info.circle")
+                                    .font(.subheadline).foregroundStyle(colors.secondary)
+                            }
+                        }
+                    }
+                    .multilineTextAlignment(.center).frame(maxWidth: 480).padding(24)
+                    .frame(maxWidth: .infinity).containerRelativeFrame(.vertical)
+                }
+            }
+            if model.area == .projects {
+                Button { model.editor.panel = .calibration } label: {
+                    Label("Drucker kalibrieren", systemImage: "slider.horizontal.3").frame(minHeight: 44)
+                }.disabled(!model.editingAvailable)
+                Button { model.choosing = true } label: {
+                    Label("Importieren", systemImage: "plus").font(.headline)
+                        .frame(maxWidth: 480, minHeight: 52)
+                        .foregroundStyle(colors.onAccent)
+                        .background(colors.accent, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .keyboardShortcut("o").disabled(model.loading).padding(16)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(model.area == .edit || model.area == .preview ? colors.canvas : colors.background)
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 12) {
+            if model.slicing {
+                ProgressView(value: Double(model.slicePercent), total: 100)
+                Text("\(model.slicePercent) %").monospacedDigit().font(.subheadline)
+                Button("Abbrechen") { Task { await model.cancelSlice() } }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            } else if model.area == .edit && model.hasToolpaths {
+                Button { navigate(.preview) } label: {
+                    Label("Vorschau ansehen", systemImage: "square.3.layers.3d").frame(minHeight: 44)
+                }.buttonStyle(.borderedProminent)
+                Spacer(minLength: 0)
+            } else {
+                Button {
+                    Task { await model.startSlice() }
+                } label: {
+                    Label("Slicen", systemImage: "scissors")
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
+
+                if model.hasToolpaths {
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await model.exportSliced3MF() }
+                    } label: {
+                        Label("Export .gcode.3mf", systemImage: "square.and.arrow.up")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+    }
+
+    private var headline: String {
+        switch model.area {
+        case .projects: model.fileName ?? "Modell importieren"
+        case .edit: model.project?.project ?? "Kein Modell geöffnet"
+        case .settings: model.engine == nil ? "Keine Profile geladen" : "Profile geladen"
+        case .preview: "Noch keine Vorschau"
+        case .printer: "Kein Drucker verbunden"
+        }
+    }
+
+    private var detail: String {
+        switch model.area {
+        case .projects: model.fileName == nil ? "STL, 3MF, STEP oder OBJ auswählen." : (model.engine == nil ? "Datei ausgewählt. Zum Öffnen wird die Engine benötigt." : "Datei bereit.")
+        case .edit: "Öffne unter Projekte eine Datei zum Bearbeiten."
+        case .settings: "Hier wählst du Drucker, Filament und Prozess."
+        case .preview: "Nach dem Slicen siehst du hier die Werkzeugwege."
+        case .printer: "Hier erscheinen Druckstatus und Filamente."
+        }
+    }
+}
+#endif
