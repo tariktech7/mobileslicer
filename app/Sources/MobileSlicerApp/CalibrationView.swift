@@ -40,6 +40,13 @@ extension Workspace {
             accepted = result.accepted && !result.project.objects.isEmpty
             return result.project
         }
+        if !done, let engine, let current = try? await engine.project() {
+            // The old project is already gone when Orca refuses the test, so show what is really open.
+            let text = editor.problem
+            acceptEdit(current, changed: true)
+            settings.projectChanged()
+            editor.problem = text
+        }
         guard done, accepted else { return false }
         settings.projectChanged()
         area = .edit
@@ -78,9 +85,11 @@ private struct CalibrationFormView: View {
     let kind: CalibrationKind
     let finished: () -> Void
     @State private var form: CalibrationForm?
+    @State private var loadError: String?
     @State private var values: [String: JSONValue] = [:]
     @State private var enabled: [String: Bool] = [:]
     @State private var updating = false
+    @State private var updateGeneration = 0
     @State private var confirming = false
 
     var body: some View {
@@ -94,12 +103,18 @@ private struct CalibrationFormView: View {
                         if model.project?.objects.isEmpty == false { confirming = true } else { create() }
                     }.frame(maxWidth: .infinity, minHeight: 44).disabled(updating || !model.editingAvailable)
                 }
+            } else if let loadError {
+                Section {
+                    Label(loadError, systemImage: "exclamationmark.circle").font(.subheadline)
+                    Button("Erneut versuchen") { Task { await load() } }.frame(minHeight: 44)
+                }
             } else { ProgressView().frame(maxWidth: .infinity) }
         }
         .navigationTitle(kind.title).navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .confirmationDialog("Offenes Projekt ersetzen?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Ersetzen", role: .destructive) { create() }
+                .disabled(!model.editingAvailable || updating)
         } message: {
             Text("Nicht gesicherte Änderungen am offenen Projekt gehen verloren. Sichern kannst du es unter Mehr.")
         }
@@ -150,15 +165,21 @@ private struct CalibrationFormView: View {
 
     private func load() async {
         guard form == nil, let engine = model.engine else { return }
+        loadError = nil
         do {
             let loaded = try await engine.calibrationForm(kind)
             values = loaded.initialValues
             form = loaded
             await update()
-        } catch { model.editor.problem = error.localizedDescription }
+        } catch is CancellationError { return }
+        catch {
+            loadError = error.localizedDescription
+            model.editor.problem = error.localizedDescription
+        }
     }
 
     private func create() {
+        guard model.editingAvailable, !updating else { return }
         Task {
             if await model.runCalibration(kind, values: values) { finished() }
             else if model.editor.problem == nil { model.editor.problem = "Orca hat diese Werte nicht angenommen." }
@@ -170,13 +191,20 @@ private struct CalibrationFormView: View {
     /// Lets Orca adjust defaults and locks that depend on a choice, as its dialogs do.
     private func update() async {
         guard let engine = model.engine else { return }
+        updateGeneration &+= 1
+        let gen = updateGeneration
         updating = true
-        defer { updating = false }
+        defer { if gen == updateGeneration { updating = false } }
         do {
             let result = try await engine.updateCalibration(kind, values: values)
+            guard gen == updateGeneration else { return }
             values = result.values
             enabled = result.enabled
-        } catch { model.editor.problem = error.localizedDescription }
+        } catch is CancellationError { return }
+        catch {
+            guard gen == updateGeneration else { return }
+            model.editor.problem = error.localizedDescription
+        }
     }
 }
 #endif

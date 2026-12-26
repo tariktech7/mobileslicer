@@ -31,15 +31,23 @@ extension PaintTool {
 @MainActor
 extension Workspace {
     func openPainter(_ kind: PaintKind) async {
+        // Clear any previous paint state before switching modes so mismatched modes never render.
+        if editor.paintKind != kind {
+            editor.paint = nil
+            editor.paintKind = nil
+        }
         await openEditorGizmo(kind.gizmo)
         guard editor.gizmo == kind.gizmo, let engine else { return }
         do {
             let state = try await engine.paintState()
+            guard editor.gizmo == kind.gizmo else { return }
             guard state.object >= 0 else { throw EngineError.core("Dieses Objekt lässt sich nicht bemalen.") }
             editor.paint = state
             editor.paintKind = kind
         } catch {
             let text = error.localizedDescription
+            editor.paint = nil
+            editor.paintKind = nil
             await closeEditorGizmo()
             editor.problem = text
         }
@@ -51,12 +59,22 @@ extension Workspace {
 
     /// `edits`: the command changed the model, not only the brush.
     func paintCommand(edits: Bool, _ action: @MainActor (EngineClient) async throws -> PaintState) async {
-        guard let engine, editor.paintKind != nil else { return }
+        guard let engine, let expectedKind = editor.paintKind else { return }
+        if edits {
+            guard !editor.busy else { return }
+            editor.busy = true
+            editor.problem = nil
+        }
+        defer { if edits { editor.busy = false } }
         do {
             let state = try await action(engine)
-            guard editor.paintKind != nil else { return }
-            editor.paint = state
-            if edits { acceptEdit(try await engine.project(), changed: true) } else { renderToken &+= 1 }
+            if editor.paintKind == expectedKind { editor.paint = state }
+            if edits {
+                // Always refresh the project if the core mutated the model, even if the painter closed meanwhile.
+                acceptEdit(try await engine.project(), changed: true)
+            } else if editor.paintKind == expectedKind {
+                renderToken &+= 1
+            }
         } catch { editor.problem = error.localizedDescription }
     }
 }
@@ -89,27 +107,28 @@ struct PaintInspector: View {
             }.frame(minHeight: 44)
             switch tool {
             case .circle, .sphere:
-                PaintSlider(title: "Pinselgröße", unit: "mm", value: state.radius, range: 0.4...8) { send(.radius($0)) }
+                PaintSlider(title: "Pinselgröße", unit: "mm", value: state.radius, range: 0.4...8) { v, done in send(.radius(v), done) }
                 Toggle("Nur senkrecht", isOn: Binding(get: { state.verticalOnly }, set: { send(.verticalOnly($0)) })).frame(minHeight: 44)
                 Toggle("Nur waagerecht", isOn: Binding(get: { state.horizontalOnly }, set: { send(.horizontalOnly($0)) })).frame(minHeight: 44)
             case .fill, .smartFill:
-                PaintSlider(title: "Kantenwinkel", unit: "°", value: state.smartFillAngle, range: 0...90) { send(.fillAngle($0)) }
+                PaintSlider(title: "Kantenwinkel", unit: "°", value: state.smartFillAngle, range: 0...90) { v, done in send(.fillAngle(v), done) }
             case .height:
-                PaintSlider(title: "Höhe", unit: "mm", value: state.height, range: 0.1...8) { send(.height($0)) }
+                PaintSlider(title: "Höhe", unit: "mm", value: state.height, range: 0.1...8) { v, done in send(.height(v), done) }
             case .gapFill:
-                PaintSlider(title: "Größte Lücke", unit: "mm²", value: state.gapArea, range: 0...5) { send(.gapArea($0)) }
+                PaintSlider(title: "Größte Lücke", unit: "mm²", value: state.gapArea, range: 0...5) { v, done in send(.gapArea(v), done) }
                 Button("Lücken füllen") { Task { await model.paintCommand(edits: true) { try await $0.fillPaintGaps() } } }
                     .buttonStyle(.bordered).frame(minHeight: 44)
             case .pointer: EmptyView()
             }
             if kind == .support {
-                PaintSlider(title: "Überhänge hervorheben", unit: "°", value: state.highlightAngle, range: 0...90) { send(.highlight($0)) }
+                PaintSlider(title: "Überhänge hervorheben", unit: "°", value: state.highlightAngle, range: 0...90) { v, done in send(.highlight(v), done) }
                 Toggle("Nur auf hervorgehobenen Überhängen", isOn: Binding(get: { state.overhangsOnly }, set: { send(.overhangsOnly($0)) }))
                     .frame(minHeight: 44).disabled(state.highlightAngle <= 0)
             }
             Text("Auf dem Modell malst du, daneben drehst du die Ansicht. Zwei Finger verschieben und zoomen.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+        .disabled(model.editor.busy)
         .confirmationDialog("Alles Gemalte entfernen?", isPresented: $eraseAll, titleVisibility: .visible) {
             Button("Entfernen", role: .destructive) {
                 Task { await model.paintCommand(edits: true) { try await $0.erasePaint() } }
@@ -143,7 +162,12 @@ struct PaintInspector: View {
         }
     }
 
-    private func send(_ change: PaintChange) { Task { await model.changePaint(change) } }
+    private func send(_ change: PaintChange, _ done: (@MainActor () -> Void)? = nil) {
+        Task {
+            await model.changePaint(change)
+            done?()
+        }
+    }
 }
 
 /// Follows the finger locally and tells the core the value once the finger lifts.
@@ -152,7 +176,7 @@ private struct PaintSlider: View {
     let title, unit: String
     let value: Double
     let range: ClosedRange<Double>
-    let commit: (Double) -> Void
+    let commit: (Double, @escaping @MainActor () -> Void) -> Void
     @State private var draft: Double?
 
     var body: some View {
@@ -164,9 +188,16 @@ private struct PaintSlider: View {
                 Text("\(shown.formatted(.number.precision(.fractionLength(1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary)
             }.font(.subheadline)
             Slider(value: Binding(get: { shown }, set: { draft = $0 }), in: range) { editing in
-                if !editing, let draft { commit(draft) }
+                if !editing, let pending = draft {
+                    let clamped = min(range.upperBound, max(range.lowerBound, pending))
+                    // Always clear draft after commit completes (even if core rounded or rejected the value).
+                    commit(clamped) { draft = nil }
+                }
             }.frame(minHeight: 44).accessibilityLabel(title)
-        }.onChange(of: value) { _, _ in draft = nil }
+        }
+        .onChange(of: value) { _, _ in draft = nil }
+        .onChange(of: range) { _, _ in draft = nil }
+        .onChange(of: title) { _, _ in draft = nil }
     }
 }
 #endif

@@ -226,6 +226,7 @@ final class SliceTracker: @unchecked Sendable {
     var canceled = false
     var errors: [String] = []
     var asksSeen: [String] = []
+    var answer: ((EngineQuestion) -> [String: JSONValue]?)?
 
     func reset() {
         lock.lock()
@@ -252,6 +253,7 @@ final class SliceTracker: @unchecked Sendable {
         lock.unlock()
     }
     func onAsk(_ q: EngineQuestion) -> [String: JSONValue] {
+        if let own = answer?(q) { return own }
         lock.lock()
         switch q {
         case .unsavedChanges(let fields):

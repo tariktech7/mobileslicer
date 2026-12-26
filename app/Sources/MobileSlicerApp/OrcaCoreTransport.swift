@@ -4,6 +4,7 @@ import EngineClient
 
 #if MS_WITH_ORCA_CORE
 import COrcaCore
+import UIKit
 
 /// Lebenslanger Host-Kontext fuer C-Callbacks aus dem Orca-Kern.
 /// Wird beim `orca_init` einmalig als `context`-Zeiger uebergeben.
@@ -19,8 +20,11 @@ private final class OrcaHostBox: @unchecked Sendable {
 
 private func orcaTakeOwnedString(_ ptr: UnsafeMutablePointer<CChar>?) throws -> Data {
     guard let ptr else { throw EngineError.invalidResponse }
-    defer { orca_string_free(ptr) }
-    return Data(String(cString: ptr).utf8)
+    // The core allocates its JSON with malloc. Keep that buffer until decoding
+    // finishes instead of copying a large project through a second Swift string.
+    return Data(bytesNoCopy: ptr, count: strlen(ptr), deallocator: .custom { bytes, _ in
+        orca_string_free(bytes.assumingMemoryBound(to: CChar.self))
+    })
 }
 
 private func orcaDuplicateMalloc(_ data: Data) -> UnsafeMutablePointer<CChar>? {
@@ -47,7 +51,7 @@ public nonisolated final class OrcaCoreTransport: EngineTransport, @unchecked Se
         guard let ctx, let kindPtr else { return }
         let box = Unmanaged<OrcaHostBox>.fromOpaque(ctx).takeUnretainedValue()
         let kind = String(cString: kindPtr)
-        let jsonData = dataPtr != nil ? Data(String(cString: dataPtr!).utf8) : Data("{}".utf8)
+        let jsonData = dataPtr.map { Data(bytes: $0, count: strlen($0)) } ?? Data("{}".utf8)
         do {
             try box.host.receive(kind: kind, json: jsonData)
         } catch {
@@ -58,7 +62,7 @@ public nonisolated final class OrcaCoreTransport: EngineTransport, @unchecked Se
     private static let askCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>? = { ctx, reqPtr in
         guard let ctx, let reqPtr else { return nil }
         let box = Unmanaged<OrcaHostBox>.fromOpaque(ctx).takeUnretainedValue()
-        let reqData = Data(String(cString: reqPtr).utf8)
+        let reqData = Data(bytes: reqPtr, count: strlen(reqPtr))
         do {
             let reply = try box.host.answer(json: reqData)
             return orcaDuplicateMalloc(reply)
@@ -138,6 +142,25 @@ public nonisolated final class OrcaCoreTransport: EngineTransport, @unchecked Se
 
 @_silgen_name("ms_ios_gl_set_background")
 private func ms_ios_gl_set_background(_ paused: Int32)
+
+// Thumbnail rendering can outlive a viewport. Never queue its wake-up behind
+// a view job waiting for the core, which may itself be waiting for a thumbnail.
+@MainActor
+private enum ThumbnailLifecycle {
+    static let observe: Void = {
+        let queue = DispatchQueue(label: "MobileSlicer.thumbnails.lifecycle")
+        let center = NotificationCenter.default
+        let paused = UIApplication.shared.applicationState != .active
+        queue.async { OrcaViewportBridge.setBackground(paused) }
+        // The native core and these two observers live for the process lifetime.
+        _ = center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
+            queue.async { OrcaViewportBridge.setBackground(true) }
+        }
+        _ = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            queue.async { OrcaViewportBridge.setBackground(false) }
+        }
+    }()
+}
 
 /// Dünne Swift-Brücke fuer OpenGL-ES-3- und Viewport-Aufrufe aus `orca_core.h`.
 public enum OrcaViewportBridge {
@@ -239,6 +262,7 @@ public enum OrcaCoreFactory {
 
     public static func makeTransport(logger: @escaping @Sendable (String) -> Void = { NSLog("[OrcaCore] %@", $0) }) -> (any EngineTransport)? {
         #if MS_WITH_ORCA_CORE
+        Task { @MainActor in _ = ThumbnailLifecycle.observe }
         return OrcaCoreTransport(logger: logger)
         #else
         return nil

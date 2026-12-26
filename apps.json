@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.7",
+          "buildVersion": "7",
+          "date": "2026-12-26",
+          "localizedDescription": "Viele Fehler behoben: Rückfragen erscheinen immer vor allen Menüs, der Schichtregler hat eine feste Breite, geänderte Einstellungen lassen sich mitnehmen oder als eigenes Profil speichern, der Druckerstatus ist zuverlässiger.",
+          "size": 99919023,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.7/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.6",
           "buildVersion": "6",
           "date": "2026-12-26",

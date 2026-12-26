@@ -99,7 +99,12 @@ extension EngineClient {
         let config = try await settings(.printer)
         let physicalExtruderMap: [Int]
         if case .vector(let values)? = config.values["physical_extruder_map"] ?? nil {
-            physicalExtruderMap = values.compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            physicalExtruderMap = try values.map { entry in
+                guard let id = Int(entry.trimmingCharacters(in: .whitespaces)), id >= 0 else {
+                    throw EngineError.invalidResponse
+                }
+                return id
+            }
         } else {
             physicalExtruderMap = []
         }
@@ -122,9 +127,7 @@ extension EngineClient {
         // In automatic modes, filament_map holds a resolved assignment only when the plate is sliced.
         let sliced = project.plates.indices.contains(project.currentPlate) && project.plates[project.currentPlate].sliced
         let mapMode = plate.config["filament_map_mode"]
-        let filamentMap = plate.config["filament_map"]?.split(separator: ",").compactMap {
-            Int($0.trimmingCharacters(in: .whitespaces))
-        }
+        let filamentMap = plate.config["filament_map"].map(PrinterSync.filamentMap)
         let filaments = presets.filaments.enumerated().map { index, filament in
             let nozzle = PrinterSync.resolveFilamentNozzleID(
                 slot: index,

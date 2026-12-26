@@ -81,7 +81,7 @@ struct ProcessSettingsView: View {
             }
         }
         .background(colors.background)
-        .task { await store.load() }
+        .task(id: store.reload) { await store.load() }
         .sheet(item: $sheet) { item in
             switch item {
             case .preset(let kind): PresetPicker(store: store, kind: kind)

@@ -60,6 +60,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
     private var jobs: [@Sendable () -> Void] = []
     private var stopped = false
     private var paused = false
+    private var finishPending = false
     private var thread: Thread?
 
     private var context: EAGLContext?
@@ -142,24 +143,18 @@ private final class OrcaRenderThread: @unchecked Sendable {
 
     func pause() {
         condition.lock()
+        defer { condition.unlock() }
+        guard !paused, !stopped else { return }
         paused = true
         needsDraw = false
-        jobs.append { [self] in
-            OrcaViewportBridge.setBackground(true)
-            if let context, EAGLContext.setCurrent(context) {
-                glFinish()
-            }
-        }
+        finishPending = true
         condition.signal()
-        condition.unlock()
     }
 
     func resume() {
         condition.lock()
         paused = false
-        jobs.append {
-            OrcaViewportBridge.setBackground(false)
-        }
+        sizeDirty = true
         needsDraw = true
         condition.signal()
         condition.unlock()
@@ -169,6 +164,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
         condition.lock()
         stopped = true
         needsDraw = false
+        jobs.removeAll()
         condition.signal()
         condition.unlock()
     }
@@ -225,25 +221,29 @@ private final class OrcaRenderThread: @unchecked Sendable {
     }
 
     private func loop() {
+        defer {
+            condition.lock()
+            stopped = true
+            jobs.removeAll()
+            thread = nil
+            condition.unlock()
+        }
         while true {
             var batch: [@Sendable () -> Void] = []
             var doDraw = false
             var doResize = false
             var w: Int32 = 0, h: Int32 = 0, scale: Float = 2.0
-            var isStopped = false
-            var isPaused = false
-
             condition.lock()
-            while jobs.isEmpty && !stopped && (!needsDraw || paused) {
+            while !stopped && !finishPending && (paused || (jobs.isEmpty && !needsDraw)) {
                 condition.wait()
             }
-            isStopped = stopped
-            isPaused = paused
-            if !jobs.isEmpty {
+            let finish = finishPending
+            finishPending = false
+            if !paused && !jobs.isEmpty {
                 batch = jobs
                 jobs.removeAll(keepingCapacity: true)
             }
-            if !isStopped && !isPaused && needsDraw {
+            if !stopped && !paused && needsDraw {
                 doDraw = true
                 doResize = sizeDirty
                 w = targetWidth
@@ -256,23 +256,37 @@ private final class OrcaRenderThread: @unchecked Sendable {
 
             Self.coreAccess.lock()
             defer { Self.coreAccess.unlock() }
-            if isStopped || !Self.ownerLock.withLock({ Self.owner == identity }) {
+            if condition.withLock({ stopped }) || !Self.ownerLock.withLock({ Self.owner == identity }) {
                 cleanupGL()
                 return
             }
-            for job in batch { job() }
-            if doDraw && !isPaused && w > 1 && h > 1 {
-                let began = CACurrentMediaTime()
-                let keepDrawing = renderFrame(width: w, height: h, scale: scale, resize: doResize)
-                RenderStats.shared.frame(began: began, ended: CACurrentMediaTime())
-                if keepDrawing {
-                    requestRenderLocked()
+            autoreleasepool {
+                if finish, let context, EAGLContext.setCurrent(context) { glFinish() }
+                for (index, job) in batch.enumerated() {
+                    // A previous job (or the other viewport) may have waited on
+                    // the core across a pause. Preserve the order on resume.
+                    let ready = condition.withLock {
+                        if stopped { return false }
+                        if !paused { return true }
+                        jobs.insert(contentsOf: batch[index...], at: 0)
+                        return false
+                    }
+                    guard ready else { break }
+                    job()
+                }
+                // A gesture or mode switch can block on a core dialog. Recheck
+                // after the batch before presenting a frame to a detached view.
+                if doDraw && w > 1 && h > 1 && condition.withLock({ !paused && !stopped }) {
+                    let began = CACurrentMediaTime()
+                    let keepDrawing = renderFrame(width: w, height: h, scale: scale, resize: doResize)
+                    RenderStats.shared.frame(began: began, ended: CACurrentMediaTime())
+                    if keepDrawing { requestRenderLocked() }
                 }
             }
         }
     }
 
-    private func ensureContext() -> EAGLContext? {
+    private func ensureContext(scale: Float) -> EAGLContext? {
         guard OrcaViewportBridge.isAvailable else { return nil }
         if context == nil {
             context = EAGLContext(api: .openGLES3)
@@ -280,7 +294,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
         guard let context, EAGLContext.setCurrent(context) else { return nil }
         if !glInitialized {
             OrcaViewportBridge.glCreated()
-            OrcaViewportBridge.setUIScale(uiScale)
+            OrcaViewportBridge.setUIScale(scale)
             OrcaViewportBridge.setPreview(on: isPreview, plate: previewPlate)
             glInitialized = true
         }
@@ -309,7 +323,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
     }
 
     private func renderFrame(width: Int32, height: Int32, scale: Float, resize: Bool) -> Bool {
-        guard let context = ensureContext(), let eaglLayer = layer else { return false }
+        guard let eaglLayer = condition.withLock({ layer }), let context = ensureContext(scale: scale) else { return false }
         if resize || framebuffer == 0 || drawableWidth != width || drawableHeight != height {
             destroyBuffersLocked()
             glGenFramebuffers(1, &framebuffer)
@@ -317,7 +331,10 @@ private final class OrcaRenderThread: @unchecked Sendable {
 
             glGenRenderbuffers(1, &colorBuffer)
             glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
-            context.renderbufferStorage(Int(GL_RENDERBUFFER), from: eaglLayer)
+            guard context.renderbufferStorage(Int(GL_RENDERBUFFER), from: eaglLayer) else {
+                destroyBuffersLocked()
+                return false
+            }
             glFramebufferRenderbuffer(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_RENDERBUFFER), colorBuffer)
 
             // 24 Bit Tiefe + 8 Bit Stencil (fuer Auswahlrahmen / Konturen im Kern)
@@ -344,9 +361,11 @@ private final class OrcaRenderThread: @unchecked Sendable {
             initialZoomDone = true
         }
 
+        guard condition.withLock({ !paused && !stopped }) else { return false }
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), framebuffer)
         glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
         let dirty = OrcaViewportBridge.glDraw()
+        guard condition.withLock({ !paused && !stopped }) else { return false }
         // The core may bind its own renderbuffers; present needs ours.
         glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
         context.presentRenderbuffer(Int(GL_RENDERBUFFER))
@@ -416,16 +435,13 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
         // Hintergrund-Lebenszyklus: iOS beendet Apps, die im Hintergrund OpenGL nutzen.
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.renderer.pause() }
+            MainActor.assumeIsolated { self?.renderer.pause() }
         })
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.renderer.pause() }
-        })
-        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.renderer.resume() }
+            MainActor.assumeIsolated { self?.renderer.pause() }
         })
         observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.renderer.resume() }
+            MainActor.assumeIsolated { self?.renderer.resume() }
         })
 
     }
@@ -438,6 +454,7 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
             attached = false
         } else if window != nil {
             attached = true
+            if UIApplication.shared.applicationState != .active { renderer.pause() }
             renderer.start(layer: eaglLayer)
             renderer.updateMode(preview: isPreview, plate: previewPlate)
             pushSize()
@@ -463,7 +480,7 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
         if preview != isPreview { setNeedsLayout() }
         isPreview = preview
         previewPlate = plate
-        renderer.updateMode(preview: preview, plate: plate)
+        if attached { renderer.updateMode(preview: preview, plate: plate) }
     }
 
     func setNeedsRender() {

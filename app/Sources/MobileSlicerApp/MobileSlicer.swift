@@ -47,7 +47,13 @@ final class Workspace {
     var loading = false
     var fileName: String?
     var problem: String?
-    var project: Project?
+    var project: Project? {
+        didSet {
+            // The settings of a single object are addressed by its position. After adding or deleting objects the position
+            // can belong to another object, and a change would go to the wrong one.
+            if settings.scope != nil, oldValue?.objects.map(\.name) != project?.objects.map(\.name) { settings.projectChanged() }
+        }
+    }
     let printerSync = PrinterSyncStore()
     var printerReview: PrinterSyncReview?
     var pendingPrinterAction: PrinterSyncReview.Purpose?
@@ -74,6 +80,8 @@ final class Workspace {
     var slicePercent = 0
     var sliceStatus = ""
     var lastSlice: SliceResult?
+    /// A setting was changed while the plate was being sliced, so the result is already outdated.
+    var changedWhileSlicing = false
     var renderToken = 0
     var shareURL: URL?
     var showShare = false
@@ -154,7 +162,7 @@ final class Workspace {
             sliceStatus = text
         case .sliceDone(let result):
             lastSlice = result
-            editor.changedSinceSlice = false
+            editor.changedSinceSlice = changedWhileSlicing
             slicePercent = 100
             sliceStatus = "Fertig"
             renderToken &+= 1
@@ -241,12 +249,12 @@ final class Workspace {
             problem = EngineError.invalidFile.errorDescription
             return false
         }
-        fileName = url.lastPathComponent
         guard await readyForFile(), let engine else { return false }
         loading = true
         defer { loading = false }
         editor.transform = nil
         await closeEditorGizmo()
+        let previous = area
         area = .projects
         problem = nil
         do {
@@ -254,9 +262,11 @@ final class Workspace {
             defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
             let loaded = try await engine.open(file)
             guard loaded.canceled != true else {
+                if project?.objects.isEmpty == false { area = previous }
                 if problem == nil { problem = "Das Öffnen von „\(url.lastPathComponent)“ wurde abgebrochen." }
                 return false
             }
+            fileName = url.lastPathComponent
             syncDocumentID = UUID()
             printerReview = nil
             project = loaded
@@ -274,15 +284,38 @@ final class Workspace {
         }
     }
 
+    /// A changed setting makes the sliced plate outdated, a changed profile can also change the printer.
+    func settingsChanged() async {
+        if slicing { changedWhileSlicing = true }
+        invalidateEditorPreview()
+        renderToken &+= 1
+        guard let engine else { return }
+        if let updated = try? await engine.project() { project = updated }
+        if let presets = try? await engine.presets(), let ready = try? await engine.printerIsSetUp() {
+            profileModel = ready ? presets.printer.printerModel : nil
+        }
+        renderToken &+= 1
+    }
+
     func startSlice(checked: Bool = false) async {
-        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy,
-              editor.transform == nil, editor.gizmo == .none, !matchingPrinter else { return }
+        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, !checkingPrinter else { return }
+        guard editor.transform == nil, editor.gizmo == .none else {
+            problem = "Beende zuerst das offene Werkzeug mit „Fertig“ oder „Abbrechen“."
+            return
+        }
+        guard !matchingPrinter else {
+            problem = "Der Drucker wird gerade eingerichtet. Danach kannst du slicen."
+            return
+        }
         // Without a real printer profile Orca only reports a cryptic G-code error.
         if let ready = try? await engine.printerIsSetUp(), !ready {
             choosingPrinterModel = true
             return
         }
         if !checked, await needsPrinterReview(.slice) { return }
+        // A second quick tap may have passed the checks above while this one was waiting.
+        guard !slicing, !loading, !editor.busy else { return }
+        changedWhileSlicing = false
         slicing = true
         slicePercent = 0
         sliceStatus = "Slicen …"
@@ -304,12 +337,14 @@ final class Workspace {
         guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
         if !checked, await needsPrinterReview(.export) { return }
         let plate = project?.currentPlate ?? 0
-        let baseName = (project?.project.isEmpty == false ? project!.project : "druck") + ".gcode.3mf"
+        let name = (project?.project ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "-")
+        let baseName = (name.isEmpty ? "druck" : name) + ".gcode.3mf"
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent(baseName)
         try? FileManager.default.removeItem(at: dest)
         do {
             try await engine.export(.sliced3MF(plate: plate), to: dest)
             shareURL = dest
+            await dialogs.untilNoSheet()
             showShare = true
         } catch {
             problem = error.localizedDescription
@@ -357,8 +392,9 @@ private struct WorkspaceView: View {
                     phone
                 }
             }
-            EngineDialogOverlay(center: model.dialogs)
         }
+        .background(DialogWindowHost(model: model, visible: model.dialogs.active != nil || model.problem != nil,
+                                     scheme: scheme, tint: colors.accent).frame(width: 0, height: 0))
         .background(colors.background.ignoresSafeArea())
         .foregroundStyle(colors.ink)
         .tint(colors.accent)
@@ -369,10 +405,7 @@ private struct WorkspaceView: View {
             do { try await engine.setPreviewVisible(previewIsVisible) }
             catch { if !Task.isCancelled { model.editor.problem = error.localizedDescription } }
         }
-        .onChange(of: model.settings.contentRevision) { _, _ in
-            model.invalidateEditorPreview()
-            model.renderToken &+= 1
-        }
+        .onChange(of: model.settings.contentRevision) { _, _ in Task { await model.settingsChanged() } }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { model.printerSync.setActive(true) }
             if phase == .background { model.printerSync.setActive(false) }
@@ -394,16 +427,11 @@ private struct WorkspaceView: View {
             PrinterSyncReviewView(review: review) { decision in
                 try await model.finishPrinterReview(review, decision: decision)
             }
-            .overlay { EngineDialogOverlay(center: model.dialogs) }
         }
         .sheet(isPresented: $model.choosing) {
             ModelFilePicker(multiple: model.area == .edit && model.project?.objects.isEmpty == false) { urls in
                 model.choosing = false
-                Task {
-                    // An alert is lost while the picker is still closing.
-                    try? await Task.sleep(for: .milliseconds(500))
-                    await model.importChosen(urls)
-                }
+                Task { await model.importChosen(urls) }
             } cancel: {
                 model.choosing = false
             }
@@ -418,9 +446,6 @@ private struct WorkspaceView: View {
             }
         }
         .onOpenURL { url in Task { await model.open(url) } }
-        .alert("Hinweis", isPresented: Binding(
-            get: { model.problem != nil }, set: { if !$0 { model.problem = nil } }
-        )) { Button("OK") { model.problem = nil } } message: { Text(model.problem ?? "") }
     }
 
     private var phone: some View {
@@ -647,6 +672,7 @@ private struct WorkspaceView: View {
                     .frame(maxHeight: 250).background(colors.surface)
             } else {
                 if !tablet && !preview { EditorToolsView(model: model) }
+                if preview { ToolpathBar(model: model).background(colors.surface) }
                 actionBar
             }
             if let problem = model.editor.problem, model.editor.panel == nil {
@@ -675,6 +701,8 @@ private struct WorkspaceView: View {
                     VStack(spacing: 14) {
                         if model.loading {
                             ProgressView("Datei wird geöffnet …")
+                        } else if model.area == .preview && model.slicing {
+                            ProgressView(model.sliceStatus)
                         } else {
                             Image(systemName: model.area.icon).font(.system(size: 42, weight: .light))
                                 .foregroundStyle(colors.accent).frame(width: 84, height: 84)
@@ -691,6 +719,10 @@ private struct WorkspaceView: View {
                     .multilineTextAlignment(.center).frame(maxWidth: 480).padding(24)
                     .frame(maxWidth: .infinity).containerRelativeFrame(.vertical)
                 }
+            }
+            if model.area == .preview, !showsFullViewport, model.engine != nil,
+               model.slicing || model.project?.objects.isEmpty == false {
+                actionBar
             }
             if model.area == .projects {
                 Button { model.editor.panel = .calibration } label: {
@@ -717,39 +749,33 @@ private struct WorkspaceView: View {
                 Button("Abbrechen") { Task { await model.cancelSlice() } }
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
-            } else if model.area == .edit && model.hasToolpaths {
-                Button { navigate(.preview) } label: {
-                    Label("Vorschau ansehen", systemImage: "square.3.layers.3d").frame(minHeight: 44)
-                }.buttonStyle(.borderedProminent)
+            } else if model.checkingPrinter {
+                ProgressView()
+                Text("Drucker wird geprüft …").font(.subheadline)
                 Spacer(minLength: 0)
-            } else {
-                Button {
-                    Task { await model.startSlice() }
-                } label: {
-                    Label("Slicen", systemImage: "scissors")
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
-
-                if model.hasToolpaths {
-                    Spacer(minLength: 0)
-                    Button {
-                        Task { await model.exportSliced3MF() }
-                    } label: {
-                        Label("Export .gcode.3mf", systemImage: "square.and.arrow.up")
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
+            } else if model.hasToolpaths {
+                // Slicing again would give the same result. The button returns as soon as something changes.
+                if model.area == .edit {
+                    mainAction("Vorschau ansehen", "square.3.layers.3d") { navigate(.preview) }
                 } else {
-                    Spacer(minLength: 0)
+                    mainAction("Export .gcode.3mf", "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
                 }
+            } else {
+                mainAction("Slicen", "scissors") { Task { await model.startSlice() } }
+                    .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
             }
         }
+        .frame(minHeight: 46)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
         .padding(12)
+    }
+
+    private func mainAction(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity, minHeight: 34)
+        }.buttonStyle(.borderedProminent)
     }
 
     private var headline: String {
@@ -764,8 +790,8 @@ private struct WorkspaceView: View {
 
     private var detail: String {
         switch model.area {
-        case .projects: model.fileName == nil ? "STL, 3MF, STEP oder OBJ auswählen." : (model.engine == nil ? "Datei ausgewählt. Zum Öffnen wird die Engine benötigt." : "Datei bereit.")
-        case .edit: "Öffne unter Projekte eine Datei zum Bearbeiten."
+        case .projects: model.fileName == nil ? "STL, 3MF oder OBJ auswählen." : (model.engine == nil ? "Datei ausgewählt. Zum Öffnen wird die Engine benötigt." : "Datei bereit.")
+        case .edit: model.engine == nil ? "Die Engine startet noch." : "Öffne unter Projekte eine Datei zum Bearbeiten."
         case .settings: "Hier wählst du Drucker, Filament und Prozess."
         case .preview: "Nach dem Slicen siehst du hier die Werkzeugwege."
         case .printer: "Hier erscheinen Druckstatus und Filamente."

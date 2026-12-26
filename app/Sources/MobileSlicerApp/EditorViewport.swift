@@ -96,6 +96,14 @@ struct StepSlider<Content: View>: View {
     }
 }
 
+extension Workspace {
+    /// The toolpaths of the plate that is shown.
+    var shownPreview: ToolpathPreview? {
+        guard let preview = editor.preview, preview.loaded, preview.plate == project?.currentPlate else { return nil }
+        return preview
+    }
+}
+
 @MainActor
 struct ToolpathControls: View {
     let model: Workspace
@@ -105,85 +113,103 @@ struct ToolpathControls: View {
 
     var body: some View {
         GeometryReader { proxy in
-            VStack {
+            ZStack(alignment: .topLeading) {
                 HStack {
                     toolbar
                     Spacer(minLength: 0)
-                    if let modes = result?.legend?.viewTypes, !modes.isEmpty {
-                        Menu {
-                            ForEach(modes) { mode in
-                                Button(mode.name) { send(.colorMode(mode.id)) }
-                            }
-                        } label: { buttonIcon("paintpalette", "Farbansicht") }
-                        Button {
-                            if widthClass == .regular { showLegend = true }
-                            else { model.editor.panel = .legend }
-                        } label: { buttonIcon("list.bullet", "Legende") }
-                            .background(.background, in: RoundedRectangle(cornerRadius: 10))
-                            .popover(isPresented: $showLegend) {
-                                ToolpathLegendView(model: model).frame(idealWidth: 380, idealHeight: 480)
-                            }
+                    if let modes = model.shownPreview?.legend?.viewTypes, !modes.isEmpty {
+                        HStack(spacing: 0) {
+                            Menu {
+                                ForEach(modes) { mode in
+                                    Button { send(.colorMode(mode.id)) } label: {
+                                        if mode.id == model.shownPreview?.viewType { Label(mode.name, systemImage: "checkmark") }
+                                        else { Text(mode.name) }
+                                    }
+                                }
+                            } label: { buttonIcon("paintpalette", "Farbansicht") }
+                            Button {
+                                if widthClass == .regular { showLegend = true }
+                                else { model.editor.panel = .legend }
+                            } label: { buttonIcon("list.bullet", "Legende") }
+                                .popover(isPresented: $showLegend) {
+                                    ToolpathLegendView(model: model).frame(idealWidth: 380, idealHeight: 480)
+                                }
+                        }.background(.background, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
-                Spacer()
-                if let result, let layers = result.layers, layers.count > 1 {
-                    let end = layerIndex(result, count: layers.count)
-                    let length = min(210, max(44, proxy.size.height - 155))
-                    HStack {
-                        Spacer()
-                        VStack {
-                            StepSlider(value: end, range: 0...(layers.count - 1)) { value in
-                                send(.layers(0...value))
-                            } label: { slider, shown in
-                                slider.frame(width: length).rotationEffect(.degrees(-90))
-                                    .frame(width: 44, height: length)
-                                    .accessibilityLabel("Schicht")
-                                Text("\(shown + 1)/\(layers.count)").font(.caption.monospacedDigit())
-                            }
-                        }.padding(.vertical, 8).background(.background, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                }
-                Spacer()
-                if let result, let range = result.fullRange, range.count == 2, range[0] >= 0,
-                   range[0] < range[1], range[1] < Int.max / 2 {
-                    let current = min(range[1], max(range[0], result.viewRange?.last ?? range[1]))
-                    StepSlider(value: current, range: range[0]...range[1]) { value in
-                        send(.moves(range[0]...value))
-                    } label: { slider, _ in slider }
-                    .padding(.horizontal, 12).frame(minHeight: 44)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityLabel("Werkzeugbewegungen")
-                }
-                if let stats = model.lastSlice, stats.plate == model.project?.currentPlate {
-                    VStack(alignment: .leading) {
-                        Text("Zeit \(printTime(stats.time)) · Kosten \(stats.cost.formatted(.number.precision(.fractionLength(2))))")
-                        Text("Filament \(stats.filamentM.formatted(.number.precision(.fractionLength(2)))) m · \(stats.weight.formatted(.number.precision(.fractionLength(1)))) g")
-                    }.font(.subheadline.monospacedDigit()).padding(8)
-                        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-                } else if let time = result?.time {
-                    Text("Zeit \(printTime(time))")
-                        .font(.subheadline.monospacedDigit()).padding(8)
-                        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+                if let result = model.shownPreview, let layers = result.layers, layers.count > 1 {
+                    layerSlider(result, count: layers.count, length: min(240, max(60, proxy.size.height - 130)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .padding(.top, 52)
                 }
             }.padding(8)
         }
     }
 
-    private var result: ToolpathPreview? {
-        guard let preview = model.editor.preview, preview.loaded, preview.plate == model.project?.currentPlate else { return nil }
-        return preview
+    /// The width is fixed, so the bar stays where it is no matter how many digits the layer number has.
+    private func layerSlider(_ result: ToolpathPreview, count: Int, length: CGFloat) -> some View {
+        StepSlider(value: min(count - 1, max(0, result.layerRange?.last ?? count - 1)), range: 0...(count - 1)) { value in
+            send(.layers(0...value))
+        } label: { slider, shown in
+            VStack(spacing: 2) {
+                slider.frame(width: length).rotationEffect(.degrees(-90))
+                    .frame(width: 44, height: length)
+                    .accessibilityLabel("Schicht").accessibilityValue("\(shown + 1) von \(count)")
+                Group {
+                    Text(verbatim: "\(shown + 1)").font(.footnote.weight(.semibold).monospacedDigit())
+                    Text(verbatim: "von \(count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }.lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 3).accessibilityHidden(true)
+            }
+        }
+        .frame(width: 54).padding(.vertical, 8)
+        .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
+
+    private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }
+    private func buttonIcon(_ name: String, _ label: String) -> some View {
+        Image(systemName: name).frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel(label)
+    }
+}
+
+/// Move slider and print data. They sit below the 3D view, on top of it they would cover the view cube.
+@MainActor
+struct ToolpathBar: View {
+    let model: Workspace
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let result = model.shownPreview, let range = result.fullRange, range.count == 2, range[0] >= 0,
+               range[0] < range[1], range[1] < Int.max / 2 {
+                let current = min(range[1], max(range[0], result.viewRange?.last ?? range[1]))
+                StepSlider(value: current, range: range[0]...range[1]) { value in
+                    model.editor.viewportCommand = ViewportCommand(.moves(range[0]...value))
+                } label: { slider, _ in slider }
+                .frame(minHeight: 44).accessibilityLabel("Werkzeugbewegungen")
+            }
+            if let stats = model.lastSlice, stats.plate == model.project?.currentPlate {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { values(stats) }
+                    VStack(spacing: 2) { values(stats) }
+                }.font(.footnote.monospacedDigit())
+            } else if let time = model.shownPreview?.time {
+                Label(printTime(time), systemImage: "clock").font(.footnote.monospacedDigit())
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 2)
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func values(_ stats: SliceResult) -> some View {
+        Label(printTime(stats.time), systemImage: "clock").accessibilityLabel("Druckzeit \(printTime(stats.time))")
+        Text("\(stats.weight.formatted(.number.precision(.fractionLength(1)))) g")
+        Text("\(stats.filamentM.formatted(.number.precision(.fractionLength(2)))) m")
+        if stats.cost > 0 { Text("Kosten \(stats.cost.formatted(.number.precision(.fractionLength(2))))") }
+    }
+
     private func printTime(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return "unbekannt" }
         let minutes = Int((seconds / 60).rounded(.up))
         return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
-    }
-    private func layerIndex(_ result: ToolpathPreview, count: Int) -> Int {
-        min(count - 1, max(0, result.layerRange?.last ?? count - 1))
-    }
-    private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }
-    private func buttonIcon(_ name: String, _ label: String) -> some View {
-        Image(systemName: name).frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel(label)
     }
 }
 

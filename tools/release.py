@@ -3,6 +3,7 @@
 
   python tools/release.py IPA --notiz "Was ist neu"               nur lokal vorbereiten und prüfen
   python tools/release.py IPA --notiz "Was ist neu" --hochladen   danach wirklich veröffentlichen
+  python tools/release.py [--hochladen]                           nur die GitHub-Startseite (tools/github)
 
 Öffentlich wird nur eine Kopie der Ordner in PUBLIC, nie dieses Projekt mit seinem Verlauf und den Notizen.
 Hochladen nur nach Tariks Ja.
@@ -72,6 +73,17 @@ def export_sources():
         tar.extractall(OUT, filter="data")
 
 
+def write_readme():
+    """Startseite auf GitHub aus tools/github: README.md und die Bilder, die sie unter docs/ erwartet."""
+    page = ROOT / "tools" / "github"
+    (OUT / "README.md").write_text((page / "README.md").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    docs = OUT / "docs"
+    shutil.rmtree(docs, ignore_errors=True)
+    docs.mkdir()
+    for image in page.glob("*.png"):
+        shutil.copyfile(image, docs / image.name)
+
+
 def write_pages(info, ipa, note):
     version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
     path = OUT / "apps.json"
@@ -99,26 +111,7 @@ def write_pages(info, ipa, note):
         }],
     }
     path.write_text(json.dumps(source, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-    (OUT / "README.md").write_text(f"""# MobileSlicer
-
-3D-Druck-Slicer für iPhone und iPad auf Basis von [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). Testversion, Nutzung auf eigene Gefahr.
-
-## Installieren und aktuell halten
-
-In AltStore oder SideStore unter „Quellen“ diese Adresse hinzufügen:
-
-```
-{RAW}/apps.json
-```
-
-Neue Versionen erscheinen danach dort als Update. Die App-Datei liegt auch unter [Releases](https://github.com/{OWNER}/{REPO}/releases).
-
-## Quellcode und Lizenz
-
-AGPL-3.0, siehe [LICENSE](LICENSE). Zu jeder Version gehört der Stand mit dem gleichnamigen Tag. Verwendeter Fremdcode mit Commits steht in [THIRD_PARTY.md](THIRD_PARTY.md), der Bau in [engine/README.md](engine/README.md).
-
-Kein Produkt von Bambu Lab oder OrcaSlicer und nicht mit ihnen verbunden.
-""", encoding="utf-8", newline="\n")
+    write_readme()
     (OUT / ".gitignore").write_text(".build/\n__pycache__/\n*.ipa\n", encoding="utf-8", newline="\n")
     (OUT / ".gitattributes").write_text("* -text\n", encoding="utf-8", newline="\n")
 
@@ -136,10 +129,20 @@ def check_public():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("ipa", type=Path)
-    parser.add_argument("--notiz", required=True)
+    parser.add_argument("ipa", type=Path, nargs="?")
+    parser.add_argument("--notiz")
     parser.add_argument("--hochladen", action="store_true")
     args = parser.parse_args()
+    if not args.ipa:  # nur die Startseite, Code und Version bleiben wie veröffentlicht
+        write_readme()
+        print(f"Startseite vorbereitet, {check_public()} Dateien, keine persönlichen Angaben gefunden.")
+        if args.hochladen:
+            if run("git", "status", "--porcelain", cwd=OUT):
+                run("git", "commit", "-m", "Startseite", cwd=OUT)
+            run("git", "push", "origin", "main", cwd=OUT)
+        return
+    if not args.notiz:
+        parser.error("--notiz fehlt")
     info = check_ipa(args.ipa)
     tag = f"v{info['CFBundleShortVersionString']}"
     export_sources()

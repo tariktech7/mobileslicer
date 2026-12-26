@@ -3,6 +3,74 @@ import XCTest
 @testable import PrinterKit
 
 final class BambuStateTests: XCTestCase {
+    func testSpoolReplacementDoesNotInheritThePreviousProfileOrColor() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","vt_tray":{"tray_type":"PLA","tray_color":"FF0000FF","tray_info_idx":"PLA-Test","remain":36}}}"#))
+        try state.apply(report: data(#"{"print":{"command":"push_status","vt_tray":{"tray_type":"PETG"}}}"#))
+        XCTAssertEqual(state.externalSpool?.material, "PETG")
+        XCTAssertNil(state.externalSpool?.presetID)
+        XCTAssertNil(state.externalSpool?.color)
+        XCTAssertNil(state.externalSpool?.remainingPercent)
+        try state.apply(report: data(#"{"print":{"command":"push_status","vt_tray":{"tray_info_idx":"PETG-Test","tray_color":"FFFF00FF"}}}"#))
+        XCTAssertEqual(state.externalSpool?.material, "PETG")
+        try state.apply(report: data(#"{"print":{"command":"push_status","vt_tray":{"tray_type":""}}}"#))
+        XCTAssertNil(state.externalSpool?.presetID)
+        XCTAssertNil(state.externalSpool?.material)
+    }
+
+    func testMaskOnlyReportHandlesSpoolInsertionAndRemoval() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","ams":{"ams_exist_bits":"11","tray_exist_bits":"10002"}}}"#))
+        XCTAssertEqual(state.amsUnits[0]?.trays[1]?.isEmpty, false)
+        XCTAssertEqual(state.amsUnits[128]?.trays[0]?.isEmpty, false)
+        try state.apply(report: data(#"{"print":{"command":"push_status","ams":{"tray_exist_bits":"0"}}}"#))
+        XCTAssertEqual(state.amsUnits[0]?.trays[1]?.isEmpty, true)
+        XCTAssertEqual(state.amsUnits[128]?.trays[0]?.isEmpty, true)
+    }
+
+    func testNozzleRemovalWithoutInfoClearsActiveTrayAndIgnoresResidualTelemetry() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","device":{"nozzle":{"exist":3,"info":[{"id":0,"diameter":0.4},{"id":1,"diameter":0.6}]},"extruder":{"state":18,"info":[{"id":1,"snow":2}]}}}}"#))
+        XCTAssertEqual(state.activeTray, .ams(2))
+        try state.apply(report: data(#"{"print":{"command":"push_status","device":{"nozzle":{"exist":1},"extruder":{"info":[{"id":1,"temp":44}]}}}}"#))
+        XCTAssertNil(state.nozzles[1])
+        XCTAssertNil(state.activeNozzleID)
+        XCTAssertNil(state.activeTray)
+        XCTAssertEqual(state.nozzles[0]?.diameter, 0.4)
+    }
+
+    func testPartialReportKeepsValidSiblingsAndClearsInvalidRemainder() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","ams":{"ams":[{"id":0,"tray":[{"id":0,"remain":30}]}]}}}"#))
+        try state.apply(report: data(#"{"print":{"command":"push_status","ams":{"ams":[null,{"id":0,"tray":[null,{"id":0,"tray_type":"PLA","remain":255}]}]},"device":{"extruder":{"state":"2","info":[{"id":"0","temp":"202","snow":"2"},{"id":1,"temp":"?"}]}}}}"#))
+        XCTAssertEqual(state.amsUnits[0]?.trays[0]?.material, "PLA")
+        XCTAssertNil(state.amsUnits[0]?.trays[0]?.remainingPercent)
+        XCTAssertEqual(state.nozzles[0]?.temperature.current, 202)
+        XCTAssertEqual(state.activeTray, .ams(2))
+    }
+
+    func testSwitchToNozzleWithoutTrayReportDoesNotKeepPreviousTray() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","device":{"extruder":{"state":2,"info":[{"id":0,"snow":2}]}}}}"#))
+        try state.apply(report: data(#"{"print":{"command":"push_status","device":{"extruder":{"state":18}}}}"#))
+        XCTAssertEqual(state.activeNozzleID, 1)
+        XCTAssertNil(state.activeTray)
+    }
+
+    func testNewPrintDoesNotShowOldProgressUntilItsOwnUpdate() throws {
+        var state = BambuState()
+        try state.apply(report: data(#"{"print":{"command":"push_status","gcode_state":"FINISH","mc_percent":100,"mc_remaining_time":0,"layer_num":98,"total_layer_num":98}}"#))
+        try state.apply(report: data(#"{"print":{"command":"push_status","gcode_state":"RUNNING"}}"#))
+        XCTAssertNil(state.progressPercent)
+        XCTAssertNil(state.remainingMinutes)
+        XCTAssertNil(state.currentLayer)
+        XCTAssertNil(state.totalLayers)
+        try state.apply(report: data(#"{"print":{"command":"push_status","mc_percent":5,"mc_remaining_time":10}}"#))
+        try state.apply(report: data(#"{"print":{"command":"push_status","gcode_state":"PAUSE"}}"#))
+        XCTAssertEqual(state.progressPercent, 5)
+        XCTAssertEqual(state.remainingMinutes, 10)
+    }
+
     func testSignedCommandsFlagUsesBit29OfHexUInt64AndSurvivesPartialReports() throws {
         var state = BambuState()
         XCTAssertNil(state.requiresSignedCommands)
@@ -91,6 +159,14 @@ final class BambuStateTests: XCTestCase {
 
     func testOtherMessagesAndInvalidJSON() throws {
         var state = BambuState()
+        XCTAssertFalse(try state.apply(report: data(#"{"print":{"command":"push_status"}}"#)))
+        XCTAssertFalse(try state.apply(report: data(#"{"print":{"command":"push_status","ams":{"ams":[null,{}]},"vt_tray":{},"device":{"extruder":{"info":[{}]}}}}"#)))
+        XCTAssertNil(state.externalSpool)
+        var idle = BambuState()
+        XCTAssertTrue(try idle.apply(report: data(#"{"print":{"command":"push_status","bed_temper":22}}"#)))
+        XCTAssertTrue(try idle.apply(report: data(#"{"print":{"command":"push_status","wifi_signal":"-51dBm"}}"#)))
+        XCTAssertEqual(idle.bed.current, 22)
+        XCTAssertFalse(try state.apply(report: data(#"{"print":{"command":"push_status","mc_percent":null,"nozzle_temper":"NaN"}}"#)))
         XCTAssertFalse(try state.apply(report: data(#"{"print":{"command":"pause","gcode_state":"PAUSE"}}"#)))
         XCTAssertFalse(try state.apply(report: data(#"{"print":{"gcode_state":"RUNNING"}}"#)))
         XCTAssertThrowsError(try state.apply(report: data("{"))) {
@@ -201,6 +277,7 @@ final class AMSMatcherTests: XCTestCase {
         XCTAssertNil(state.amsUnits[0]?.trays[0]?.remainingPercent)
         XCTAssertNil(state.amsUnits[1]?.nozzleID)
         XCTAssertEqual(state.amsUnits[1]?.trays[0]?.remainingPercent, 40)
+        XCTAssertNil(state.amsUnits[1]?.trays[0]?.remainingGrams)
         XCTAssertEqual(state.externalSpools[0]?.material, "TPU")
         XCTAssertNil(state.externalSpools[1]?.material)
 

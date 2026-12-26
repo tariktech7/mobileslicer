@@ -82,6 +82,7 @@ struct EditorToolsView: View {
 @MainActor
 struct EditorInspector: View {
     let model: Workspace
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
         @Bindable var editor = model.editor
@@ -94,21 +95,27 @@ struct EditorInspector: View {
                     ForEach(TransformAxis.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).frame(minHeight: 44)
                 TextField("Wert in \(unit)", text: Binding(
-                    get: { editor.transform?.fields[draft.axis.rawValue] ?? "" },
+                    get: {
+                        guard draft.fields.indices.contains(draft.axis.rawValue) else { return "" }
+                        return editor.transform?.fields[draft.axis.rawValue] ?? ""
+                    },
                     set: {
+                        guard editor.transform?.fields.indices.contains(draft.axis.rawValue) == true else { return }
                         editor.transform?.fields[draft.axis.rawValue] = $0
                         editor.transform?.editedAxis = draft.axis
                     }
                 )).textFieldStyle(.roundedBorder).keyboardType(.numbersAndPunctuation)
+                    .focused($fieldFocused).submitLabel(.done)
+                    .onSubmit { fieldFocused = false; Task { await model.finishTransform() } }
                     .frame(minHeight: 44).accessibilityLabel("Achse \(draft.axis.title) in \(unit)")
                 if draft.tool == .scale {
                     Toggle("Proportionen sperren", isOn: Binding(get: { draft.locked }, set: { editor.transform?.locked = $0 }))
                         .frame(minHeight: 44)
                 }
                 HStack {
-                    Button("Abbrechen") { editor.transform = nil; editor.problem = nil }
+                    Button("Abbrechen") { fieldFocused = false; editor.transform = nil; editor.problem = nil }
                     Spacer()
-                    Button("Fertig") { Task { await model.finishTransform() } }.buttonStyle(.borderedProminent)
+                    Button("Fertig") { fieldFocused = false; Task { await model.finishTransform() } }.buttonStyle(.borderedProminent)
                 }.frame(minHeight: 44)
             } else if let kind = editor.paintKind, let state = editor.paint {
                 PaintInspector(model: model, kind: kind, state: state)
@@ -118,7 +125,9 @@ struct EditorInspector: View {
             } else if editor.gizmo == .cut {
                 Text("Schneiden").font(.headline)
                 TextField("Schnitthöhe in mm", text: $editor.cutHeight).textFieldStyle(.roundedBorder)
-                    .keyboardType(.numbersAndPunctuation).frame(minHeight: 44)
+                    .keyboardType(.numbersAndPunctuation).focused($fieldFocused).submitLabel(.done)
+                    .onSubmit { fieldFocused = false }
+                    .frame(minHeight: 44)
                 if let min = editor.cutPlane?.minZ, let max = editor.cutPlane?.maxZ {
                     Text("\(min.formatted()) bis \(max.formatted()) mm").font(.footnote)
                 }
@@ -126,9 +135,9 @@ struct EditorInspector: View {
                 Toggle("Unten behalten", isOn: $editor.keepLower).frame(minHeight: 44)
                 Toggle("Als Teile behalten", isOn: $editor.cutAsParts).frame(minHeight: 44)
                 HStack {
-                    Button("Abbrechen") { Task { await model.closeEditorGizmo() } }
+                    Button("Abbrechen") { fieldFocused = false; Task { await model.closeEditorGizmo() } }
                     Spacer()
-                    Button("Schneiden") { Task { await model.finishCut() } }.buttonStyle(.borderedProminent)
+                    Button("Schneiden") { fieldFocused = false; Task { await model.finishCut() } }.buttonStyle(.borderedProminent)
                         .disabled(editor.cutPlane?.valid != true || (!editor.keepUpper && !editor.keepLower))
                 }.frame(minHeight: 44)
             }
@@ -183,8 +192,10 @@ struct EditorObjectList: View {
         } == true
         return Button {
             Task {
+                guard let project = model.project, project.objects.indices.contains(selection.obj) else { return }
+                model.editor.problem = nil
                 await model.selectEditorItem(selection)
-                selected?()
+                if model.editor.problem == nil { selected?() }
             }
         } label: {
             HStack {
@@ -237,19 +248,25 @@ struct EditorPlateList: View {
         .disabled(!model.editingAvailable)
         .alert("Platte umbenennen", isPresented: Binding(get: { renameIndex != nil }, set: { if !$0 { renameIndex = nil } })) {
             TextField("Name", text: $name)
-            Button("Abbrechen", role: .cancel) {}
+            Button("Abbrechen", role: .cancel) { renameIndex = nil }
             Button("Speichern") {
-                if let index = renameIndex {
-                    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Task { await model.editProject(changed: false) { try await $0.updatePlate(index, name: title) } }
-                }
+                let index = renameIndex
+                renameIndex = nil
+                let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                // Re-check emptiness because iOS 17 alerts do not reliably enforce .disabled on actions.
+                guard let index, !title.isEmpty, let project = model.project, project.plates.indices.contains(index) else { return }
+                Task { await model.editProject(changed: false) { try await $0.updatePlate(index, name: title) } }
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog("Platte löschen?", isPresented: Binding(
             get: { deleteIndex != nil }, set: { if !$0 { deleteIndex = nil } }
         ), titleVisibility: .visible) {
             Button("Platte und ihre Instanzen löschen", role: .destructive) {
-                if let index = deleteIndex { Task { await model.editProject { try await $0.deletePlate(index) } } }
+                let index = deleteIndex
+                deleteIndex = nil
+                guard let index, let project = model.project, project.plates.count > 1,
+                      project.plates.indices.contains(index) else { return }
+                Task { await model.editProject { try await $0.deletePlate(index) } }
             }
         }
     }

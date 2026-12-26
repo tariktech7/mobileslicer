@@ -48,7 +48,13 @@ private final class EngineThread: @unchecked Sendable {
 
     init() {
         let thread = Thread { [self] in
-            while let job = next() { job() }
+            while let job = next() {
+                #if canImport(ObjectiveC)
+                autoreleasepool(invoking: job)
+                #else
+                job()
+                #endif
+            }
         }
         thread.name = "MobileSlicer.engine"
         thread.start()

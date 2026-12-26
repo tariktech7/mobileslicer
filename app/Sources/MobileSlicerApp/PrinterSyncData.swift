@@ -69,9 +69,7 @@ struct PrinterReading: Codable, Equatable, Sendable {
                 let globalID: Int? = if (128...135).contains(unit.id), tray.id == 0 { unit.id }
                                      else if (0...25).contains(unit.id), (0...3).contains(tray.id) { unit.id * 4 + tray.id }
                                      else { nil }
-                let active = globalID.map { id in
-                    state.nozzles.values.contains { $0.activeTray == .ams(id) } || state.activeTray == .ams(id)
-                } ?? false
+                let active = globalID.map { state.activeTray == .ams($0) } ?? false
                 return Self.spool(tray, id: "ams-\(unit.id)-\(tray.id)",
                                   title: "AMS \(unit.id) · Fach \(tray.id == Int.max ? tray.id : tray.id + 1)",
                                   nozzle: unit.nozzleID, active: active)
@@ -84,8 +82,7 @@ struct PrinterReading: Codable, Equatable, Sendable {
             } ?? []
         } else {
             external = state.externalSpools.sorted { $0.key < $1.key }.map { nozzle, tray in
-                let active = state.nozzles[nozzle]?.activeTray == .external
-                    || (state.activeTray == .external && state.activeNozzleID == nozzle)
+                let active = state.activeTray == .external && state.activeNozzleID == nozzle
                 return Self.spool(tray, id: "external-\(nozzle)", title: "Externe Spule", nozzle: nozzle, active: active)
             }
         }
@@ -117,7 +114,7 @@ struct PrinterReading: Codable, Equatable, Sendable {
                              $0.alpha == 0 ? nil : SyncColor(red: $0.red, green: $0.green, blue: $0.blue)
                          },
                          percent: unmeasured ? nil : tray.remainingPercent, grams: unmeasured ? nil : tray.remainingGrams,
-                         active: active)
+                         active: active && occupancy != .empty)
     }
 }
 

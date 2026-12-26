@@ -30,6 +30,7 @@ final class PrinterSyncStore {
     private var addTask: Task<(PrinterReading, Data), any Error>?
     private var approval: CheckedContinuation<Bool, Never>?
     private var lastPersisted: Date?
+    private var catalogRequest = UUID()
 
     var selected: SyncPrinter? { printers.first { $0.id == selectedID } }
     var reading: PrinterReading? { selected?.reading }
@@ -90,19 +91,29 @@ final class PrinterSyncStore {
     }
 
     func refreshCatalog(_ engine: EngineClient?) async {
+        guard !Task.isCancelled else { return }
+        // The printer screen and the preflight can load different profile
+        // lists concurrently. An older scan must not replace the new result.
+        let request = UUID()
+        catalogRequest = request
+        // The previous list stays until the new one is here; a preflight may be reading it.
         guard let engine else { catalog = nil; return }
         do {
-            catalog = try await engine.syncProfileCatalog()
+            let result = try await engine.syncProfileCatalog()
+            guard catalogRequest == request || catalog == nil, !Task.isCancelled else { return }
+            catalog = result
             catalogError = nil
         } catch is CancellationError {
             return
         } catch {
+            guard catalogRequest == request, !Task.isCancelled else { return }
             catalog = nil
             catalogError = "Die Filamentprofile konnten nicht abgeglichen werden. \(error.localizedDescription)"
         }
     }
 
     func add(name: String, address: String, serial: String, code: String) async throws {
+        try Task.checkCancellation()
         guard !testing else { throw PrinterConnectionError.busy }
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let credentials = PrinterCredentials(serial: serial.trimmingCharacters(in: .whitespacesAndNewlines), code: code)
@@ -132,7 +143,7 @@ final class PrinterSyncStore {
             guard !task.isCancelled else { throw PrinterSyncIssue.interrupted }
             try PrinterKeychain.save(credentials, id: id)
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            var record = existing ?? SyncPrinter(id: id, address: address, name: "Bambu LAN")
+            var record = printers.first { $0.id == id } ?? SyncPrinter(id: id, address: address, name: "Bambu LAN")
             record.name = trimmed.isEmpty ? record.name : trimmed
             record.fingerprint = fingerprint
             record.reading = snapshot
@@ -150,7 +161,9 @@ final class PrinterSyncStore {
             addTask = nil
             testing = false
             answerCertificate(false)
-            if active, selectedID == existing?.id { synchronize() }
+            // Foregrounding during a cancelled test could not start a monitor
+            // while testing was true, even for a different selected printer.
+            if active, monitor == nil { synchronize() }
             throw error
         }
         addTask = nil
@@ -224,29 +237,23 @@ final class PrinterSyncStore {
                     do {
                         try await session.connect()
                         try Task.checkCancellation()
-                        let initial = try await Self.firstReading(session)
-                        guard self?.generation == id, !Task.isCancelled else {
-                            await session.disconnect()
-                            return
-                        }
-                        self?.received(initial, from: record.id)
-                        var lastLink: PrinterSnapshot.Link?
-                        var lastBambu: BambuState?
-                        let joinedAt = Date.now
                         for await snapshot in await session.states() {
                             guard !Task.isCancelled, self?.generation == id else { break }
-                            if case .failed(let error) = snapshot.link { throw error }
-                            // The connected notification can contain the cached Bambu state after reconnect.
-                            if snapshot.link == .connected, let bambu = snapshot.bambu,
-                               lastLink == .connected || lastBambu != bambu {
-                                self?.received(PrinterReading(bambu), from: record.id)
-                            } else if snapshot.link != .connected {
+                            switch snapshot.link {
+                            case .failed(let error): throw error
+                            case .disconnected: throw PrinterSyncIssue.noStatus
+                            case .connecting, .reconnecting:
+                                self?.staleTimer?.cancel()
                                 self?.link = .offline
-                            } else if (self?.reading?.time ?? .distantPast) < joinedAt {
-                                self?.link = .connecting
+                            case .connected:
+                                if let bambu = snapshot.bambu {
+                                    self?.received(PrinterReading(bambu), from: record.id)
+                                    self?.watchStatus(session, timeout: .seconds(30))
+                                } else {
+                                    self?.link = .connecting
+                                    self?.watchStatus(session, timeout: .seconds(12))
+                                }
                             }
-                            lastLink = snapshot.link
-                            lastBambu = snapshot.bambu
                         }
                         try Task.checkCancellation()
                         throw PrinterConnectionError.unreachable
@@ -256,6 +263,8 @@ final class PrinterSyncStore {
                     }
                 } catch {
                     guard !Task.isCancelled, self?.generation == id else { return }
+                    self?.staleTimer?.cancel()
+                    self?.connection = nil
                     self?.link = .offline
                     self?.connectionError = error.localizedDescription
                     if let failure = error as? PrinterConnectionError,
@@ -272,16 +281,24 @@ final class PrinterSyncStore {
                 }
             }
         }
+    }
+
+    private func watchStatus(_ session: BambuConnection, timeout: Duration) {
+        staleTimer?.cancel()
         staleTimer = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard let self, self.generation == id else { return }
-                let time = self.reading?.time ?? .distantPast
-                if self.link == .online, Date.now.timeIntervalSince(time) > 30 {
-                    self.link = .offline
-                    self.connectionError = PrinterSyncIssue.noStatus.errorDescription
-                }
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard !Task.isCancelled, let self, self.connection === session else { return }
+            // An idle printer may simply have nothing to report, so ask before giving up.
+            if self.link == .online {
+                try? await session.requestStatus()
+                do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                guard !Task.isCancelled, self.connection === session else { return }
             }
+            // MQTT can answer pings indefinitely without sending status.
+            // Wake the monitor so it reconnects and requests a full report.
+            self.link = .offline
+            self.connectionError = PrinterSyncIssue.noStatus.errorDescription
+            await session.disconnect()
         }
     }
 

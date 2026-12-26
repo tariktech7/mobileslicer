@@ -64,12 +64,24 @@ struct PrinterSyncView: View {
             case .model:
                 if let engine {
                     PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel, choose: chooseModel)
+                } else {
+                    unavailableSheet("Druckermodell", text: "Die Engine ist noch nicht gestartet.")
                 }
             case .bed:
                 if let engine, let printer = store.selected {
                     PrinterPlateSheet(store: store, engine: engine, printer: printer)
+                } else {
+                    unavailableSheet("Verbaute Druckplatte", text: "Wähle zuerst einen Drucker aus.")
                 }
             }
+        }
+    }
+
+    private func unavailableSheet(_ title: String, text: String) -> some View {
+        NavigationStack {
+            ContentUnavailableView(title, systemImage: "exclamationmark.circle", description: Text(text))
+                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Schließen") { panel = nil } } }
         }
     }
 
@@ -88,6 +100,7 @@ struct PrinterSyncView: View {
                         .font(.headline).frame(minHeight: 44).lineLimit(1)
                 }
                 .accessibilityLabel("Drucker auswählen")
+                .disabled(store.testing)
             }
             Spacer(minLength: 0)
             Button { panel = .add } label: {

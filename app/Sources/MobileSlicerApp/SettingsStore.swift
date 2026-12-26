@@ -16,6 +16,8 @@ final class SettingsStore {
     private(set) var presets: Presets?
     private(set) var busy = false
     private(set) var contentRevision = 0
+    /// Changes when the shown values are outdated. The visible settings view then loads them again.
+    private(set) var reload = 0
     var scope: Selection?
     var problem: String?
 
@@ -27,6 +29,7 @@ final class SettingsStore {
         overrides = nil
         presets = nil
         problem = nil
+        reload &+= 1
     }
 
     init(engine: EngineClient?, defaults: UserDefaults = .standard) {
@@ -46,14 +49,27 @@ final class SettingsStore {
     }
 
     func load(force: Bool = false) async {
-        guard let engine, !busy, force || global == nil else { return }
+        guard let engine else { return }
+        // Skipping the load while something else runs would leave the view waiting forever.
+        while busy {
+            try? await Task.sleep(for: .milliseconds(100))
+            if Task.isCancelled { return }
+        }
+        guard force || global == nil else { return }
         busy = true
         problem = nil
-        defer { busy = false }
+        let started = reload
+        defer {
+            busy = false
+            // The project changed meanwhile: these values belong to the old one.
+            if started != reload { global = nil; reload &+= 1 }
+        }
         do {
             if layout == nil { layout = try ProcessLayout.bundled() }
             if schema.isEmpty { schema = try await engine.schema() }
             try await refresh(engine)
+        } catch is CancellationError {
+            // The view went away. It loads again when it is back.
         } catch { problem = error.localizedDescription }
     }
 
@@ -87,9 +103,10 @@ final class SettingsStore {
         contentRevision &+= 1
         // The printer can also change the compatible filament and process presets.
         presets = result
-        global = nil
-        overrides = nil
-        try await refresh(engine)
+        do { try await refresh(engine) } catch {
+            projectChanged()
+            throw error
+        }
     }
 
     func setMode(_ mode: SettingsMode) async {

@@ -64,7 +64,10 @@ public struct BambuState: Equatable, Sendable {
             return reportedRemainingPercent
         }
         fileprivate var reportedRemainingGrams: Int?
-        public var remainingGrams: Int? { isUnmeasured ? nil : reportedRemainingGrams }
+        public var remainingGrams: Int? {
+            if isUnmeasured || (reportedRemainingGrams == 0 && (reportedRemainingPercent ?? 0) > 0) { return nil }
+            return reportedRemainingGrams
+        }
         /// The H2D reports 0 % and 0 g for every inserted spool without a measured amount.
         private var isUnmeasured: Bool {
             isEmpty == false && (reportedRemainingPercent ?? 0) == 0 && (reportedRemainingGrams ?? 0) == 0
@@ -119,9 +122,20 @@ public struct BambuState: Equatable, Sendable {
     /// Raw plate code. nil while the printer has not recognised a plate.
     public private(set) var plateCode: String?
 
+    private var receivedUpdate = false
+
     public init() {}
 
-    /// Returns false for messages outside print.push_status. Invalid JSON leaves the state intact.
+    mutating func beginSession() {
+        // A reconnect can miss any number of deltas. Keep the authorization
+        // restriction until the printer explicitly reports its features again.
+        let signed = requiresSignedCommands
+        self = BambuState()
+        requiresSignedCommands = signed
+    }
+
+    /// The first push_status must carry a usable value. Later ones also count without one (an idle
+    /// printer often reports only its Wi-Fi level): reports are deltas, so nothing else changed. Invalid JSON leaves the state intact.
     @discardableResult
     public mutating func apply(report data: Data) throws -> Bool {
         let envelope: Envelope
@@ -130,11 +144,22 @@ public struct BambuState: Equatable, Sendable {
         } catch {
             throw ReportError.invalidJSON
         }
-        guard let report = envelope.print, report.command == "push_status" else { return false }
+        guard let report = envelope.print, report.command == "push_status", report.hasUpdate || receivedUpdate else { return false }
+        receivedUpdate = true
 
-        if let status = report.status, !status.isEmpty { printStatus = PrintStatus(status) }
-        progressPercent = report.progress ?? progressPercent
-        remainingMinutes = report.minutes ?? remainingMinutes
+        if let status = report.status, !status.isEmpty {
+            let next = PrintStatus(status)
+            if let previous = printStatus, [PrintStatus.finished, .failed, .idle].contains(previous),
+               [PrintStatus.preparing, .slicing, .running, .paused].contains(next) {
+                progressPercent = nil
+                remainingMinutes = nil
+                currentLayer = nil
+                totalLayers = nil
+            }
+            printStatus = next
+        }
+        if let progress = report.progress { progressPercent = (0...100).contains(progress) ? progress : nil }
+        if let minutes = report.minutes { remainingMinutes = minutes >= 0 ? minutes : nil }
         currentLayer = report.layer ?? currentLayer
         totalLayers = report.totalLayers ?? totalLayers
         nozzle.current = report.nozzle ?? nozzle.current
@@ -170,6 +195,12 @@ public struct BambuState: Equatable, Sendable {
                 amsUnits[id] = unit
             }
 
+            if let mask = ams.unitMask {
+                for bit in 0..<12 where mask & (1 << bit) != 0 {
+                    let id = bit < 4 ? bit : 128 + (bit - 4)
+                    if amsUnits[id] == nil { amsUnits[id] = AMSUnit(id: id) }
+                }
+            }
             for id in Array(amsUnits.keys) {
                 let singleSlot = (128...135).contains(id)
                 guard (0..<4).contains(id) || singleSlot else { continue }
@@ -179,20 +210,20 @@ public struct BambuState: Equatable, Sendable {
                     continue
                 }
                 guard let mask = ams.trayMask, var unit = amsUnits[id] else { continue }
-                for slot in Array(unit.trays.keys) where (0..<(singleSlot ? 1 : 4)).contains(slot) {
+                for slot in 0..<(singleSlot ? 1 : 4) {
                     let trayBit = singleSlot ? 16 + id - 128 : id * 4 + slot
                     let isEmpty = mask & (1 << trayBit) == 0
                     if isEmpty {
                         unit.trays[slot] = Tray(id: slot, isEmpty: true)
                     } else {
-                        unit.trays[slot]?.isEmpty = false
+                        unit.trays[slot, default: Tray(id: slot)].isEmpty = false
                     }
                 }
                 amsUnits[id] = unit
             }
         }
 
-        if let patch = report.external {
+        if let patch = report.external, patch.hasUpdate {
             let id = patch.id ?? externalSpool?.id ?? 254
             var tray = externalSpool.flatMap { $0.id == id ? $0 : nil } ?? Tray(id: id)
             Self.apply(patch, to: &tray)
@@ -207,10 +238,6 @@ public struct BambuState: Equatable, Sendable {
             for patch in device.nozzle?.info ?? [] {
                 // Higher IDs belong to a nozzle rack, not to the tool head.
                 guard let id = patch.id, id == 0 || id == 1 else { continue }
-                if let mask = device.nozzle?.exist, mask & (1 << id) == 0 {
-                    nozzles.removeValue(forKey: id)
-                    continue
-                }
                 Self.apply(patch, to: &nozzles[id, default: Nozzle(id: id)])
             }
             for patch in device.extruder?.info ?? [] {
@@ -222,8 +249,21 @@ public struct BambuState: Equatable, Sendable {
                     nozzles[id, default: Nozzle(id: id)].activeTray = Self.tray(packed: slot)
                 }
             }
-            if let system = device.extruder?.state, system & 0xF > 1 { activeNozzleID = system >> 4 & 0xF }
-            if let id = activeNozzleID, let tray = nozzles[id]?.activeTray { activeTray = tray }
+            if let system = device.extruder?.state, system >= 0, system & 0xF > 1 {
+                activeNozzleID = system >> 4 & 0xF
+            }
+            // The presence mask can arrive alone, or with a final temperature
+            // for the removed tool. Apply it after both sets of updates.
+            if let mask = device.nozzle?.exist {
+                for id in 0...1 where mask & (1 << id) == 0 {
+                    nozzles.removeValue(forKey: id)
+                    if activeNozzleID == id {
+                        activeNozzleID = nil
+                        activeTray = nil
+                    }
+                }
+            }
+            if let id = activeNozzleID { activeTray = nozzles[id]?.activeTray }
             if let packed = device.chamber?.info?.temp, packed >= 0 { chamber = Self.temperature(packed) }
             if let code = device.plate?.code {
                 plateCode = code.allSatisfy { $0 == "0" } ? nil : code
@@ -269,11 +309,14 @@ public struct BambuState: Equatable, Sendable {
     }
 
     private static func apply(_ patch: TrayPatch, to tray: inout Tray) {
-        if let preset = patch.preset { tray.presetID = preset.isEmpty ? nil : preset }
-        if let material = patch.material {
-            let normalized = material.trimmingCharacters(in: .whitespacesAndNewlines)
-            tray.material = normalized.isEmpty ? nil : normalized
+        let material = patch.material?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let material, material.isEmpty || tray.material.map({ $0.caseInsensitiveCompare(material) != .orderedSame }) == true {
+            // A material change invalidates measurements and metadata of the
+            // previous spool. The occupancy mask is updated independently.
+            tray = Tray(id: tray.id, isEmpty: tray.isEmpty)
         }
+        if let preset = patch.preset { tray.presetID = preset.isEmpty ? nil : preset }
+        if let material { tray.material = material.isEmpty ? nil : material }
         if let hex = patch.color {
             if hex.isEmpty {
                 tray.color = nil
@@ -282,7 +325,7 @@ public struct BambuState: Equatable, Sendable {
             }
         }
         if let percent = patch.remaining {
-            tray.reportedRemainingPercent = percent >= 0 ? percent : nil
+            tray.reportedRemainingPercent = (0...100).contains(percent) ? percent : nil
         }
         if let grams = patch.grams {
             tray.reportedRemainingGrams = grams >= 0 ? grams : nil
@@ -304,6 +347,24 @@ private struct PrintPatch: Decodable {
     let external: TrayPatch?
     let externals: [TrayPatch]?
     let device: DevicePatch?
+
+    var hasUpdate: Bool {
+        if status?.isEmpty == false || progress != nil || minutes != nil || layer != nil || totalLayers != nil { return true }
+        if nozzle != nil || nozzleTarget != nil || bed != nil || bedTarget != nil || chamber != nil { return true }
+        if errorCode != nil || features != nil || external?.hasUpdate == true { return true }
+        if externals?.contains(where: { $0.id == 254 || $0.id == 255 }) == true { return true }
+        if let ams, ams.active != nil || ams.unitMask != nil || ams.trayMask != nil ||
+            ams.units?.contains(where: { ($0.id ?? -1) >= 0 }) == true {
+            return true
+        }
+        guard let device else { return false }
+        if device.nozzle?.exist != nil || device.extruder?.state != nil { return true }
+        if device.chamber?.info?.temp != nil || device.plate?.code != nil { return true }
+        if device.nozzle?.info?.contains(where: { $0.id == 0 || $0.id == 1 }) == true { return true }
+        return device.extruder?.info?.contains {
+            ($0.id == 0 || $0.id == 1) && ($0.temp != nil || $0.snow != nil)
+        } == true
+    }
 
     private enum Key: String, CodingKey {
         case command, status = "gcode_state", progress = "mc_percent", minutes = "mc_remaining_time"
@@ -330,13 +391,10 @@ private struct PrintPatch: Decodable {
         errorCode = fields.value(.errorCode) ?? fields.value(.errorCode).flatMap { (text: String) in
             text.lowercased().hasPrefix("0x") ? UInt32(text.dropFirst(2), radix: 16) : UInt32(text)
         }
-        features = fields.value(.features).flatMap { (text: String) in
-            let digits = text.lowercased().hasPrefix("0x") ? text.dropFirst(2) : text[...]
-            return UInt64(digits, radix: 16)
-        }
+        features = fields.mask(.features)
         ams = fields.value(.ams)
         external = fields.value(.external)
-        externals = fields.value(.externals)
+        externals = fields.items(.externals)
         device = fields.value(.device)
     }
 }
@@ -345,15 +403,36 @@ private struct DevicePatch: Decodable {
     struct NozzleSystem: Decodable {
         let info: [NozzlePatch]?
         let exist: UInt64?
+        private enum Key: String, CodingKey { case info, exist }
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            info = fields.items(.info)
+            exist = fields.mask(.exist)
+        }
     }
     struct Plate: Decodable {
         let code: String?
         enum CodingKeys: String, CodingKey { case code = "cur_id" }
     }
     struct Extruders: Decodable {
-        struct Item: Decodable { let id, temp, snow: Int? }
+        struct Item: Decodable {
+            let id, temp, snow: Int?
+            private enum Key: String, CodingKey { case id, temp, snow }
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: Key.self)
+                id = fields.integer(.id)
+                temp = fields.integer(.temp)
+                snow = fields.integer(.snow)
+            }
+        }
         let info: [Item]?
         let state: Int?
+        private enum Key: String, CodingKey { case info, state }
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            info = fields.items(.info)
+            state = fields.integer(.state)
+        }
     }
     struct Chamber: Decodable {
         struct Info: Decodable { let temp: Int? }
@@ -402,7 +481,7 @@ private struct AMSPatch: Decodable {
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
         active = fields.integer(.active)
-        units = fields.value(.units)
+        units = fields.items(.units)
         unitMask = fields.mask(.unitMask)
         trayMask = fields.mask(.trayMask)
     }
@@ -419,8 +498,8 @@ private struct UnitPatch: Decodable {
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
         id = fields.integer(.id)
-        trays = fields.value(.trays)
-        info = fields.value(.info).flatMap { (text: String) in UInt64(text, radix: 16) }
+        trays = fields.items(.trays)
+        info = fields.mask(.info)
         humidity = fields.integer(.humidity)
     }
 }
@@ -428,6 +507,10 @@ private struct UnitPatch: Decodable {
 private struct TrayPatch: Decodable {
     let id, remaining, grams: Int?
     let material, color, preset: String?
+
+    var hasUpdate: Bool {
+        id != nil || remaining != nil || grams != nil || material != nil || color != nil || preset != nil
+    }
 
     private enum Key: String, CodingKey {
         case preset = "tray_info_idx"
@@ -446,6 +529,17 @@ private struct TrayPatch: Decodable {
 }
 
 private extension KeyedDecodingContainer {
+    // Delta reports may contain placeholders for slots that were not updated.
+    func items<T: Decodable>(_ key: Key) -> [T]? {
+        guard var list = try? nestedUnkeyedContainer(forKey: key) else { return nil }
+        var result: [T] = []
+        while !list.isAtEnd {
+            guard let element = try? list.superDecoder() else { break }
+            if let item = try? T(from: element) { result.append(item) }
+        }
+        return result
+    }
+
     func value<T: Decodable>(_ key: Key) -> T? {
         try? decode(T.self, forKey: key)
     }

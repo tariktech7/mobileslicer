@@ -42,6 +42,7 @@ struct PrinterAddSheet: View {
             }
             .alert("Druckerzertifikat prüfen", isPresented: Binding(
                 get: { store.certificate != nil },
+                // Only the buttons answer. Treating the closing alert as "no" could overrule "Fingerabdruck bestätigen".
                 set: { _ in }
             ), presenting: store.certificate) { _ in
                 Button("Ablehnen", role: .cancel) { store.answerCertificate(false) }
@@ -50,13 +51,16 @@ struct PrinterAddSheet: View {
                 Text("Bestätige diesen SHA-256-Fingerabdruck nur, wenn er zu deinem Drucker gehört.\n\n\(certificate.fingerprint.description)")
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .interactiveDismissDisabled(store.testing)
-        .onDisappear { task?.cancel(); code = "" }
+        .onDisappear { task?.cancel(); store.cancelTest(); code = "" }
     }
 
     private func test() {
+        guard task == nil, !store.testing else { return }
         problem = nil
         task = Task {
+            defer { task = nil }
             do {
                 try await store.add(name: name, address: address, serial: serial, code: code)
                 code = ""
@@ -82,18 +86,23 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
     @State private var query = ""
     @State private var problem: String?
     @State private var loading = true
+    @State private var reloadGeneration = 0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let filtered = items.filter { query.isEmpty || label($0).localizedStandardContains(query) }
         NavigationStack {
             List {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.circle")
-                    Button("Erneut versuchen") { Task { await reload() } }
+                    Button("Erneut versuchen") { Task { await reload() } }.disabled(loading)
                 } else if loading {
                     ProgressView("Wird geladen …")
+                } else if filtered.isEmpty {
+                    Text(query.isEmpty ? "Keine Einträge verfügbar." : "Keine Treffer für „\(query)“.")
+                        .foregroundStyle(.secondary)
                 } else {
-                    ForEach(items.filter { query.isEmpty || label($0).localizedStandardContains(query) }) { item in
+                    ForEach(filtered) { item in
                         Button {
                             choose(item)
                             dismiss()
@@ -121,12 +130,21 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
     }
 
     private func reload() async {
+        reloadGeneration &+= 1
+        let gen = reloadGeneration
         problem = nil
         loading = true
-        defer { loading = false }
-        do { items = try await load() }
+        defer { if gen == reloadGeneration { loading = false } }
+        do {
+            let loaded = try await load()
+            guard gen == reloadGeneration else { return }
+            items = loaded
+        }
         catch is CancellationError { return }
-        catch { problem = error.localizedDescription }
+        catch {
+            guard gen == reloadGeneration else { return }
+            problem = error.localizedDescription
+        }
     }
 }
 

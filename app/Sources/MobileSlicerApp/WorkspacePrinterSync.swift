@@ -56,7 +56,7 @@ extension Workspace {
             let generic = try await !engine.printerIsSetUp()
             profileModel = generic ? nil : current.printerModel
             guard let model = picked ?? key.model else {
-                if generic { choosingPrinterModel = true }
+                if generic { askForPrinterModel() }
                 return
             }
             let sameModel = current.printerModel == model
@@ -72,6 +72,14 @@ extension Workspace {
             }
             if isEmpty { await checkInstalledPlate(ask: false) }
         } catch { problem = error.localizedDescription }
+    }
+
+    /// Runs on its own: the question may have to wait for an open sheet, slicing and opening files must not.
+    private func askForPrinterModel() {
+        Task {
+            await dialogs.untilNoSheet()
+            if let ready = try? await engine?.printerIsSetUp(), !ready { choosingPrinterModel = true }
+        }
     }
 
     func needsPrinterReview(_ purpose: PrinterSyncReview.Purpose) async -> Bool {
@@ -108,9 +116,13 @@ extension Workspace {
             guard document == syncDocumentID, printerSync.selected?.id == printer.id,
                   printerSync.selected?.bed == bed, context.bed != bed.value else { return }
             if ask {
-                printerReview = PrinterSyncReview(purpose: .openedProject, documentID: document,
+                let review = PrinterSyncReview(purpose: .openedProject, documentID: document,
                     printer: printer, online: printerSync.link == .online, project: context,
                     catalog: printerSync.catalog, catalogError: printerSync.catalogError)
+                Task {
+                    await dialogs.untilNoSheet()
+                    if document == syncDocumentID, printerReview == nil { printerReview = review }
+                }
             } else {
                 writingPrinterSettings = true
                 defer { writingPrinterSettings = false }

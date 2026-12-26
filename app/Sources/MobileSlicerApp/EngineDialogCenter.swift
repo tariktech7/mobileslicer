@@ -1,10 +1,12 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 import EngineClient
 
 struct DialogButton: Identifiable, Sendable {
     let id: Int
     let label: String
+    var prominent = false
 }
 
 /// Antwortbare Rückfrage aus dem Orca-Kern (`orca_host.ask`).
@@ -23,16 +25,42 @@ struct PendingEngineDialog: Identifiable, Sendable {
 /// Blockiert ausschließlich den aufrufenden Worker-Thread (nie MainActor / Zeichenthread).
 @Observable @MainActor
 final class EngineDialogCenter {
-    var active: PendingEngineDialog?
+    private(set) var active: PendingEngineDialog?
+    /// The slicing thread can ask while a command is waiting for its own answer. Each one needs a reply or it hangs.
+    private var waiting: [PendingEngineDialog] = []
     var checkboxValue = false
     var onNotice: ((String) -> Void)?
+    /// Any view of the main window, to find out whether a sheet is open.
+    @ObservationIgnored weak var anchor: UIView?
 
     func submit(buttonID: Int) {
         guard let current = active else { return }
         let reply = current.buildReply(buttonID, checkboxValue)
         active = nil
-        checkboxValue = false
+        if !waiting.isEmpty { show(waiting.removeFirst()) }
         current.respond(reply)
+    }
+
+    private func show(_ dialog: PendingEngineDialog) {
+        checkboxValue = dialog.defaultCheckbox
+        active = dialog
+    }
+
+    /// iOS drops a sheet that is requested while another one is open or closing. Waits until there is room for it.
+    func untilNoSheet() async {
+        repeat { try? await Task.sleep(for: .milliseconds(100)) }
+        while !Task.isCancelled && anchor?.window?.rootViewController?.presentedViewController != nil
+    }
+
+    /// Creates the file for "save before continuing". The core writes the project into it and closes it.
+    private nonisolated static func openProjectFile() -> (descriptor: Int32, name: String)? {
+        guard let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "de_DE")
+        format.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let name = "Projekt \(format.string(from: Date())).3mf"
+        let descriptor = Darwin.open(folder.appendingPathComponent(name).path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        return descriptor >= 0 ? (descriptor, name) : nil
     }
 
     private nonisolated func notify(_ text: String) {
@@ -54,9 +82,10 @@ final class EngineDialogCenter {
             switch question {
             case .message(let msg):
                 let title = (msg.caption?.isEmpty == false) ? msg.caption! : "Hinweis"
+                // The core lists the confirming answer first.
                 let buttons = msg.buttons.isEmpty
-                    ? [DialogButton(id: 5100, label: "OK")]
-                    : msg.buttons.map { DialogButton(id: $0.id, label: $0.label) }
+                    ? [DialogButton(id: 5100, label: "OK", prominent: true)]
+                    : msg.buttons.enumerated().map { DialogButton(id: $1.id, label: $1.label, prominent: $0 == 0) }
                 let hasDSA = (msg.dsa == true)
                 let cbTitle: String? = hasDSA
                     ? ((msg.dsaLabel?.isEmpty == false) ? msg.dsaLabel : "Nicht erneut anzeigen")
@@ -105,17 +134,16 @@ final class EngineDialogCenter {
                 }()
                 // Button-IDs nur intern fuer dieses Dialog-Objekt
                 let idCancel = 0, idDiscard = 1, idTransfer = 2, idSave = 3
-                var buttons: [DialogButton] = [DialogButton(id: idCancel, label: "Abbrechen")]
-                buttons.append(DialogButton(id: idDiscard, label: "Verwerfen"))
-                if canTransfer {
-                    buttons.append(DialogButton(id: idTransfer, label: "Übernehmen"))
-                }
-                if canSave {
-                    buttons.append(DialogButton(id: idSave, label: "Speichern"))
-                }
-                let targetText = newPreset.isEmpty ? "dem Profilwechsel" : "dem Wechsel zu „\(newPreset)“"
-                let countText = optionCount > 0 ? "\(optionCount) geänderte Einstellungen" : "Ungespeicherte Änderungen"
-                let msg = "\(countText) in „\(presetName)“ vor \(targetText). Wie möchtest du fortfahren?"
+                var buttons: [DialogButton] = []
+                if canTransfer { buttons.append(DialogButton(id: idTransfer, label: "Änderungen mitnehmen", prominent: true)) }
+                // Orca's own profiles are read-only, so the changes go into a profile of their own.
+                let ownName = presetName.hasSuffix(" - Angepasst") ? presetName : presetName + " - Angepasst"
+                if canSave { buttons.append(DialogButton(id: idSave, label: "Als eigenes Profil speichern", prominent: !canTransfer)) }
+                buttons.append(DialogButton(id: idDiscard, label: "Änderungen verwerfen"))
+                buttons.append(DialogButton(id: idCancel, label: "Abbrechen"))
+                let count = optionCount == 1 ? "eine Einstellung" : optionCount > 0 ? "\(optionCount) Einstellungen" : "Einstellungen"
+                let target = newPreset.isEmpty ? "das Profil wechselst" : "zu „\(newPreset)“ wechselst"
+                let msg = "Du hast \(count) in „\(presetName)“ geändert. Was soll damit passieren, wenn du \(target)?"
                 return PendingEngineDialog(
                     title: "Ungespeicherte Änderungen",
                     message: msg,
@@ -125,7 +153,7 @@ final class EngineDialogCenter {
                     buildReply: { buttonID, _ in
                         switch buttonID {
                         case idSave:
-                            return ["action": .string("save"), "name": .string(presetName), "to_project": .bool(false)]
+                            return ["action": .string("save"), "name": .string(ownName), "to_project": .bool(false)]
                         case idTransfer:
                             return ["action": .string("transfer")]
                         case idDiscard:
@@ -146,8 +174,13 @@ final class EngineDialogCenter {
                 return nil
 
             case .saveProject:
-                box.value = [:]
-                notify("Direktes Speichern per Rückfrage wird hier nicht unterstützt. Bitte über die Export-/Speichern-Funktion ausführen.")
+                if let file = Self.openProjectFile() {
+                    box.value = ["fd": .integer(Int(file.descriptor))]
+                    notify("Das bisherige Projekt liegt als „\(file.name)“ in der App Dateien unter MobileSlicer.")
+                } else {
+                    box.value = [:]
+                    notify("Das Projekt konnte nicht gesichert werden. Der Vorgang wurde abgebrochen.")
+                }
                 return nil
 
             case .other(let kind, _):
@@ -191,51 +224,123 @@ final class EngineDialogCenter {
                 semaphore.signal()
                 return
             }
-            self.checkboxValue = dialog.defaultCheckbox
-            self.active = dialog
+            if self.active == nil { self.show(dialog) } else { self.waiting.append(dialog) }
         }
         semaphore.wait()
         return box.value
     }
 }
 
-/// SwiftUI-Dialog für `PendingEngineDialog`.
-struct EngineDialogOverlay: View {
-    @Bindable var center: EngineDialogCenter
+/// Shows the core's questions and the app's notices in a window of their own, above every sheet, picker and menu.
+/// Inside the main window an open sheet would cover them, and the sheet stays locked until they are answered.
+@MainActor
+struct DialogWindowHost: UIViewRepresentable {
+    let model: Workspace
+    let visible: Bool
+    let scheme: ColorScheme
+    let tint: Color
+
+    @MainActor
+    final class Coordinator {
+        var window: UIWindow?
+        var wanted = false
+
+        func update(anchor: UIView, model: Workspace, scheme: ColorScheme, tint: Color) {
+            guard wanted, let scene = anchor.window?.windowScene else {
+                window?.isHidden = true
+                window = nil
+                return
+            }
+            if window == nil {
+                let host = UIHostingController(rootView: DialogLayer(model: model).tint(tint))
+                host.view.backgroundColor = .clear
+                let new = UIWindow(windowScene: scene)
+                new.windowLevel = .alert
+                new.rootViewController = host
+                new.isHidden = false
+                window = new
+            }
+            window?.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        }
+    }
+
+    final class Anchor: UIView {
+        var moved: (() -> Void)?
+        override func didMoveToWindow() { super.didMoveToWindow(); moved?() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        model.dialogs.anchor = view
+        return view
+    }
+
+    func updateUIView(_ view: Anchor, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.wanted = visible
+        let refresh = { [weak view] in
+            guard let view else { return }
+            coordinator.update(anchor: view, model: model, scheme: scheme, tint: tint)
+        }
+        view.moved = refresh
+        refresh()
+    }
+
+    static func dismantleUIView(_ view: Anchor, coordinator: Coordinator) {
+        coordinator.window?.isHidden = true
+        coordinator.window = nil
+    }
+}
+
+@MainActor
+private struct DialogLayer: View {
+    @Bindable var model: Workspace
 
     var body: some View {
-        if let dialog = center.active {
-            ZStack {
-                Color.black.opacity(0.35).ignoresSafeArea()
-                VStack(alignment: .leading, spacing: 14) {
-                    Text(dialog.title).font(.headline)
-                    ScrollView {
-                        Text(dialog.message)
-                            .font(.body)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 220)
-                    if let cbTitle = dialog.checkboxTitle {
-                        Toggle(cbTitle, isOn: $center.checkboxValue)
-                            .toggleStyle(.switch)
-                    }
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        ForEach(dialog.buttons) { btn in
-                            Button(btn.label) {
-                                center.submit(buttonID: btn.id)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .frame(minHeight: 44)
-                        }
-                    }
+        ZStack {
+            Color.black.opacity(0.4).ignoresSafeArea()
+            if let dialog = model.dialogs.active {
+                card(dialog.title, dialog.message, dialog.buttons, checkbox: dialog.checkboxTitle) {
+                    model.dialogs.submit(buttonID: $0)
+                }.id(dialog.id)
+            } else if let problem = model.problem {
+                card("Hinweis", problem, [DialogButton(id: 0, label: "OK", prominent: true)], checkbox: nil) { _ in
+                    model.problem = nil
                 }
-                .padding(20)
-                .frame(maxWidth: 460)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-                .padding(24)
             }
         }
+    }
+
+    private func card(_ title: String, _ message: String, _ buttons: [DialogButton], checkbox: String?,
+                      answer: @escaping (Int) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.headline)
+            ViewThatFits(in: .vertical) {
+                Text(message).frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView { Text(message).frame(maxWidth: .infinity, alignment: .leading) }
+            }
+            if let checkbox { Toggle(checkbox, isOn: Bindable(model.dialogs).checkboxValue) }
+            VStack(spacing: 8) {
+                ForEach(buttons) { button in
+                    if button.prominent {
+                        Button { answer(button.id) } label: { label(button) }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button { answer(button.id) } label: { label(button) }.buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(20).frame(maxWidth: 400)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+        .padding(24)
+        .accessibilityElement(children: .contain).accessibilityAddTraits(.isModal)
+    }
+
+    private func label(_ button: DialogButton) -> some View {
+        Text(button.label).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: 34)
     }
 }
 #endif

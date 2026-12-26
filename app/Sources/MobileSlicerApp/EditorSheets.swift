@@ -24,12 +24,18 @@ struct EditorSheetView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
                 if let problem = model.editor.problem {
-                    Label(problem, systemImage: "exclamationmark.circle").padding(12)
-                        .frame(maxWidth: .infinity).background(.background)
+                    HStack(spacing: 8) {
+                        Label(problem, systemImage: "exclamationmark.circle").font(.footnote)
+                        Spacer(minLength: 0)
+                        Button { model.editor.problem = nil } label: {
+                            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel("Hinweis schließen")
+                    }
+                    .padding(.leading, 12).frame(maxWidth: .infinity).background(.background)
                 }
             }
         }
-        .overlay { EngineDialogOverlay(center: model.dialogs) }
+        .id(panel)
         .interactiveDismissDisabled(model.editor.busy)
         .presentationDetents([.medium, .large])
     }
@@ -67,11 +73,11 @@ private struct EditorMoreView: View {
                     .disabled(model.project?.canRedo != true)
                 command("Automatisch anordnen") {
                     let plate = model.project?.currentPlate ?? 0
-                    await model.editProject { try await $0.arrange(plate: plate) }
+                    if await model.editProject({ try await $0.arrange(plate: plate) }) { dismiss() }
                 }
-                command("Automatisch ausrichten") { await model.editProject { try await $0.orient() } }
+                command("Automatisch ausrichten") { if await model.editProject({ try await $0.orient() }) { dismiss() } }
             }
-            if let target = model.editTarget {
+            if model.editTarget != nil {
                 Section("Objekt") {
                     command("Auf Fläche ablegen") { dismiss(); await model.openEditorGizmo(.lay) }
                     command("Schneiden") { dismiss(); await model.openEditorGizmo(.cut) }
@@ -82,18 +88,29 @@ private struct EditorMoreView: View {
                     }.frame(minHeight: 44)
                     Menu("Spiegeln") {
                         ForEach(TransformAxis.allCases, id: \.self) { axis in
-                            Button(axis.title) { Task { await model.editProject { try await $0.mirror(target, axis: axis) } } }
+                            Button(axis.title) {
+                                Task {
+                                    guard let current = model.editTarget else { return }
+                                    if await model.editProject({ try await $0.mirror(current, axis: axis) }) { dismiss() }
+                                }
+                            }
                         }
                     }.frame(minHeight: 44)
-                    command("Duplizieren") { await model.editProject { try await $0.duplicateSelection() } }
-                    command("In Teile aufteilen") { await model.editProject { try await $0.split(target, asParts: true) } }
-                    command("In Objekte aufteilen") { await model.editProject { try await $0.split(target, asParts: false) } }
+                    command("Duplizieren") { if await model.editProject({ try await $0.duplicateSelection() }) { dismiss() } }
+                    command("In Teile aufteilen") {
+                        guard let current = model.editTarget else { return }
+                        if await model.editProject({ try await $0.split(current, asParts: true) }) { dismiss() }
+                    }
+                    command("In Objekte aufteilen") {
+                        guard let current = model.editTarget else { return }
+                        if await model.editProject({ try await $0.split(current, asParts: false) }) { dismiss() }
+                    }
                     Button("Löschen", role: .destructive) { delete = true }.frame(minHeight: 44)
                 }
             }
         }.disabled(!model.editingAvailable)
         .confirmationDialog("Auswahl löschen?", isPresented: $delete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { Task { await model.editProject { try await $0.deleteSelection() } } }
+            Button("Löschen", role: .destructive) { Task { if await model.editProject({ try await $0.deleteSelection() }) { dismiss() } } }
         }
     }
 
@@ -156,6 +173,7 @@ private struct EditorFilamentsView: View {
             } else if busy { ProgressView("Filamente werden geladen …") }
             else { Button("Filamente laden") { Task { await load() } } }
         }
+        .scrollDismissesKeyboard(.interactively)
         .disabled(busy || model.editor.busy)
         .task { await load() }
         .onChange(of: slot) { _, _ in updateColor() }
@@ -165,28 +183,33 @@ private struct EditorFilamentsView: View {
     private func load() async {
         guard let engine = model.engine else { return }
         busy = true
+        model.editor.problem = nil
         defer { busy = false }
         do {
-            presets = try await engine.presets()
-            profiles = try await engine.listPresets(.filament)
+            let loaded = try await engine.presets()
+            let available = try await engine.listPresets(.filament)
+            presets = loaded
+            profiles = available
+            if !loaded.filaments.indices.contains(slot) { slot = 0 }
             updateColor()
         } catch { model.editor.problem = error.localizedDescription }
     }
 
     private func mutate(_ operation: @MainActor (EngineClient) async throws -> Presets) async {
-        guard model.editingAvailable, let engine = model.engine else { return }
+        guard !busy, model.editingAvailable, let engine = model.engine else { return }
         model.editor.busy = true
         model.editor.problem = nil
         defer { model.editor.busy = false }
         do {
             let result = try await operation(engine)
             guard result.canceled != true else { return }
+            presets = result
+            if !result.filaments.indices.contains(slot) { slot = 0 }
+            updateColor()
             model.invalidateEditorPreview()
             let updated = try await engine.project()
-            presets = result
             model.acceptEdit(updated, changed: true)
             model.settings.projectChanged()
-            updateColor()
         } catch { model.editor.problem = error.localizedDescription }
     }
 

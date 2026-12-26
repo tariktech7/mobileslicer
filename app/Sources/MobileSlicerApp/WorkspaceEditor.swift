@@ -237,6 +237,7 @@ extension Workspace {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent((name.isEmpty ? "Projekt" : name) + ".3mf")
         if await editProject(changed: false, { try await $0.save(to: file) }), engine === self.engine {
             shareURL = file
+            await dialogs.untilNoSheet()
             showShare = true
         }
     }

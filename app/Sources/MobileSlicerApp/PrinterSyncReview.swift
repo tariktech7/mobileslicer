@@ -57,6 +57,12 @@ struct PrinterSyncReview: Identifiable {
 
     func sameSetup(as new: SyncPrinter?) -> Bool {
         guard let new, new.id == printer.id, new.bed == printer.bed, new.model == printer.model else { return false }
+        let oldNozzles = printer.reading?.nozzles ?? []
+        let newNozzles = new.reading?.nozzles ?? []
+        guard oldNozzles.count == newNozzles.count,
+              zip(oldNozzles, newNozzles).allSatisfy({ $0.id == $1.id && $0.diameter == $1.diameter }) else {
+            return false
+        }
         let oldSpools = printer.reading?.spools ?? []
         let newSpools = new.reading?.spools ?? []
         guard oldSpools.count == newSpools.count else { return false }
@@ -142,7 +148,8 @@ struct PrinterSyncReviewView: View {
         case .openedProject: return "Das Projekt nutzt eine andere Platte"
         case .slice, .export:
             let count = findings
-            return count == 0 ? "Alles bereit" : count == 1 ? "1 Hinweis zum Drucker" : "\(count) Hinweise zum Drucker"
+            if count == 0 { return review.online ? "Alles bereit" : "Drucker offline" }
+            return count == 1 ? "1 Hinweis zum Drucker" : "\(count) Hinweise zum Drucker"
         }
     }
 

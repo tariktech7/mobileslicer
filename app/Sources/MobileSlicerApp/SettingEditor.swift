@@ -104,6 +104,7 @@ struct SettingEditor: View {
             TextEditor(text: value).frame(minHeight: 112).accessibilityLabel(name)
         } else {
             TextField(name, text: value)
+                .keyboardType(field.definition.type.isNumeric ? .numbersAndPunctuation : .default)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight: 44)
         }
     }
@@ -237,6 +238,8 @@ struct PresetPicker: View {
     }
 
     private func select(_ name: String) async {
+        // Choosing the current profile again would ask about unsaved changes for nothing.
+        guard name != currentName else { dismiss(); return }
         problem = nil
         attemptedName = name
         let filamentSlot = kind == .filament && store.presets?.filaments.indices.contains(slot) == true ? slot : nil

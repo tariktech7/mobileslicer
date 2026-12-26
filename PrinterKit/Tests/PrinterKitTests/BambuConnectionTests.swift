@@ -105,6 +105,39 @@ private final class TransportQueue: @unchecked Sendable {
 }
 
 final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
+    func testReconnectRequiresNewReportBeforePublishingTelemetry() async throws {
+        let first = try mqtt()
+        let second = try mqtt()
+        let printer = makePrinter([8883: [first, second]])
+        try await printer.connect()
+        try await first.feed(MQTTCodec.encode(.publish(
+            topic: "device/TEST01/report", payload: Data(#"{"print":{"command":"push_status","mc_percent":37,"fun":"20000000"}}"#.utf8)
+        )))
+        try await waitUntil {
+            var snapshots = await printer.states().makeAsyncIterator()
+            return await snapshots.next()?.progressPercent == 37
+        }
+        await first.close()
+        try await waitUntil { await second.isReading() }
+        var snapshots = await printer.states().makeAsyncIterator()
+        let connected = await snapshots.next()
+        XCTAssertEqual(connected?.link, .connected)
+        XCTAssertNil(connected?.bambu)
+        XCTAssertNil(connected?.progressPercent)
+        try await second.feed(MQTTCodec.encode(.publish(
+            topic: "device/TEST01/report", payload: Data(#"{"print":{"command":"push_status","bed_temper":49}}"#.utf8)
+        )))
+        try await waitUntil {
+            var updates = await printer.states().makeAsyncIterator()
+            return await updates.next()?.bed.current == 49
+        }
+        var updates = await printer.states().makeAsyncIterator()
+        let fresh = await updates.next()
+        XCTAssertNil(fresh?.progressPercent)
+        XCTAssertEqual(fresh?.bambu?.requiresSignedCommands, true)
+        await printer.disconnect()
+    }
+
     func testSignatureRequirementBlocksAllControlCommandsButAllowsUpload() async throws {
         let session = try mqtt()
         let printer = makePrinter([8883: [session], 990: [ftpControl(complete: true)], 50010: [MemoryByteTransport()]])
@@ -219,6 +252,24 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
             let wire = await control.writtenText()
             XCTAssertTrue(wire.contains("SIZE example.gcode.3mf\r\nSIZE \(receipt.path)\r\n"))
             XCTAssertTrue(wire.contains("STOR \(receipt.path)\r\nSIZE \(receipt.path)\r\n"))
+            await printer.disconnect()
+        }
+    }
+
+    func testUploadingSameSourceAgainExpiresReceiptWithGeneratedRemoteName() async throws {
+        let session = try mqtt()
+        let first = ftpControl(complete: true, sizeProbe: "213 70000\r\n550 Not found\r\n")
+        let printer = makePrinter([8883: [session], 990: [first, ftpControl(complete: true)],
+                                   50010: [MemoryByteTransport(), MemoryByteTransport()]])
+        try await withFixture { file in
+            try await printer.connect()
+            let original = try await printer.upload(file: file, progress: { _ in })
+            XCTAssertNotEqual(original.path, file.lastPathComponent)
+            let replacement = try await printer.upload(file: file, progress: { _ in })
+            XCTAssertNotEqual(original.path, replacement.path)
+            await assertExpired(original, on: printer)
+            let commands = try await session.capturedCommands()
+            XCTAssertEqual(commands, ["pushall"])
             await printer.disconnect()
         }
     }

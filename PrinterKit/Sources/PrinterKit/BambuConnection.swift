@@ -120,7 +120,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
     private var opening: Task<Void, any Error>?
     private var monitor: Task<Void, Never>?
     private var uploadTask: Task<String, any Error>?
-    private var uploads: [String: PrinterUpload] = [:]
+    private var uploads: [String: (source: String, receipt: PrinterUpload)] = [:]
     private var pending: PendingCommand?
 
     public enum UploadedFileLocation: Equatable, Sendable {
@@ -230,7 +230,9 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         let name = try uploadName(file)
         guard name.lowercased().hasSuffix(".3mf") else { throw PrinterConnectionError.invalidFile }
         let key = name.lowercased()
-        uploads.removeValue(forKey: key)
+        // FTPS can give a same-sized replacement a unique remote path. Retire
+        // receipts for both the original source and the destination before STOR.
+        uploads = uploads.filter { $0.key != key && $0.value.source != key }
         let uploader = FTPSUploader(host: host, accessCode: code, trust: trust, makeFactory: makeFTPSFactory)
         let task = Task { try await uploader.upload(file: file, name: name, progress: progress) }
         uploadTask = task
@@ -242,7 +244,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
                 throw PrinterConnectionError.cancelled
             }
             let receipt = PrinterUpload(path: path)
-            uploads[path.lowercased()] = receipt
+            uploads[path.lowercased()] = (source: key, receipt: receipt)
             return receipt
         } catch {
             if task.isCancelled || Task.isCancelled { throw PrinterConnectionError.cancelled }
@@ -270,6 +272,12 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         try await request(.startPrint(job), name: "project_file", upload: receipt)
     }
 
+    /// Asks for a complete report; the answer arrives through `states()`.
+    public func requestStatus() async throws {
+        guard let session, statesFeed.snapshot.link == .connected else { throw PrinterConnectionError.unreachable }
+        try await session.publish(try command.encode(.fullStatus), serial: serial, acknowledge: false)
+    }
+
     public func pause() async throws { try await request(.pause, name: "pause") }
     public func resume() async throws { try await request(.resume, name: "resume") }
     public func stop() async throws { try await request(.stop, name: "stop") }
@@ -283,7 +291,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         let start = upload != nil
         if let upload {
             guard uploadTask == nil else { throw PrinterConnectionError.busy }
-            guard uploads[upload.path.lowercased()] == upload else { throw PrinterConnectionError.uploadNotConfirmed }
+            guard uploads[upload.path.lowercased()]?.receipt == upload else { throw PrinterConnectionError.uploadNotConfirmed }
         }
         let id = String(command.nextSequenceID)
         let payload: Data
@@ -352,6 +360,8 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
             let payload = try command.encode(.fullStatus)
             try await candidate.publish(payload, serial: serial, acknowledge: false)
             guard generation == id, !Task.isCancelled else { throw PrinterConnectionError.cancelled }
+            bambu.beginSession()
+            statesFeed.snapshot = PrinterSnapshot()
             setLink(.connected)
             watch(candidate, id: id)
         } catch {
@@ -426,16 +436,16 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
 
     private func apply(_ data: Data, id: UUID) {
         guard generation == id else { return }
-        if (try? bambu.apply(report: data)) == true {
-            if !reportedCapabilities.contains([.camera, .light]),
-               let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let report = envelope["print"] as? [String: Any] {
-                if let camera = report["ipcam"] as? [String: Any], !camera.isEmpty { reportedCapabilities.insert(.camera) }
-                if let lamps = report["lights_report"] as? [[String: Any]],
-                   lamps.contains(where: { ($0["node"] as? String)?.hasPrefix("chamber_light") == true }) {
-                    reportedCapabilities.insert(.light)
-                }
+        if !reportedCapabilities.contains([.camera, .light]),
+           let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let report = envelope["print"] as? [String: Any], report["command"] as? String == "push_status" {
+            if let camera = report["ipcam"] as? [String: Any], !camera.isEmpty { reportedCapabilities.insert(.camera) }
+            if let lamps = report["lights_report"] as? [[String: Any]],
+               lamps.contains(where: { ($0["node"] as? String)?.hasPrefix("chamber_light") == true }) {
+                reportedCapabilities.insert(.light)
             }
+        }
+        if (try? bambu.apply(report: data)) == true {
             statesFeed.snapshot.bambu = bambu
             statesFeed.snapshot.status = bambu.printStatus
             statesFeed.snapshot.progressPercent = bambu.progressPercent.map(Double.init)

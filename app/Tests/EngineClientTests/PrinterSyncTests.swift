@@ -67,6 +67,45 @@ final class PrinterSyncTests: XCTestCase {
         XCTAssertTrue(result.allSatisfy(\.canApply))
     }
 
+    func testReportedMaterialMustAgreeWithIdentifiedProfile() throws {
+        let mismatch = spool("A1", material: "PLA", profile: "TEST1")
+        let result = PrinterSync.suggestions(filaments: [filament()], spools: [mismatch],
+                                             profiles: profiles, ids: try ids())
+        XCTAssertEqual(result.first?.warnings, [.differentMaterial])
+        XCTAssertEqual(result.first?.canApply, false)
+        let alternatives = PrinterSync.suggestions(filaments: [filament()], spools: [mismatch, spool("A2", color: red)],
+                                                   profiles: profiles, ids: try ids())
+        XCTAssertEqual(alternatives.first?.spool?.id, "A2")
+        XCTAssertEqual(alternatives.first?.canApply, true)
+    }
+
+    func testSupportMaterialMatchesItsProfile() throws {
+        let support = SyncProjectFilament(slot: 0, profileName: nil, material: "PETG-S", color: green, nozzleID: 0)
+        let result = PrinterSync.suggestions(filaments: [support], spools: [spool("A1", material: "PETG-S", profile: "TEST1")],
+                                             profiles: profiles, ids: try ids())
+        XCTAssertEqual(result.first?.profile?.id, "Petg Test")
+    }
+
+    func testIncompleteFilamentMapKeepsSlotPositions() {
+        let map = PrinterSync.filamentMap("2,,invalid,1,3")
+        let nozzles = (0..<5).map { slot in
+            PrinterSync.resolveFilamentNozzleID(slot: slot, extruderCount: 2, sliced: true,
+                                                 filamentMapMode: "Manual", filamentMap: map,
+                                                 physicalExtruderMap: [1, 0])
+        }
+        XCTAssertEqual(nozzles, [0, nil, nil, 1, nil])
+    }
+
+    func testMissingColorDoesNotHideUsableAlternative() throws {
+        let incomplete = SyncSpool(id: "A1", title: "A1", nozzleID: 0, occupancy: .occupied,
+                                   material: "PLA", presetID: "GFA00", color: nil)
+        let uncolored = SyncProjectFilament(slot: 0, profileName: nil, material: "PLA", color: nil, nozzleID: 0)
+        let rows = PrinterSync.suggestions(filaments: [uncolored], spools: [incomplete, spool("A2")],
+                                           profiles: profiles, ids: try ids())
+        XCTAssertEqual(rows.first?.spool?.id, "A2")
+        XCTAssertEqual(rows.first?.canApply, true)
+    }
+
     func testUserChoiceRetainsWarningForWrongNozzleMaterialAndEmptySlot() throws {
         let spools = [spool("A1", nozzle: 1, occupancy: .empty, material: "PETG", profile: "TEST1")]
         let result = PrinterSync.suggestions(filaments: [filament()], spools: spools,

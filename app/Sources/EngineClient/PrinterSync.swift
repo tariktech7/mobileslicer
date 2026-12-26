@@ -112,6 +112,14 @@ public enum PrinterSync {
         physicalExtruderMap.indices.contains(index) ? physicalExtruderMap[index] : index
     }
 
+    static func filamentMap(_ raw: String) -> [Int] {
+        // Zero means unassigned. Dropping an empty entry would move every
+        // following assignment to the wrong filament.
+        raw.split(separator: ",", omittingEmptySubsequences: false).map {
+            Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        }
+    }
+
     /// Maps Orca's extruder-ordered `nozzle_diameter` list to physical printer nozzle IDs
     /// via `physical_extruder_map` (H2D: index 0 = left = printer 1, index 1 = right = printer 0).
     public static func mapNozzleDiameters(_ rawDiameters: [String], physicalExtruderMap: [Int]) -> [Int: Double] {
@@ -138,6 +146,7 @@ public enum PrinterSync {
            let filamentMap,
            filamentMap.indices.contains(slot),
            filamentMap[slot] > 0 {
+            guard filamentMap[slot] <= extruderCount else { return nil }
             return physicalNozzleID(forOrcaIndex: filamentMap[slot] - 1, physicalExtruderMap: physicalExtruderMap)
         }
         if extruderCount == 1 {
@@ -188,7 +197,8 @@ public enum PrinterSync {
                     if aNozzle != bNozzle { return aNozzle < bNozzle }
                     let aProfile = resolve(a, profiles: profiles, ids: ids, preferred: filament.profileName)
                     let bProfile = resolve(b, profiles: profiles, ids: ids, preferred: filament.profileName)
-                    let aKnown = aProfile.profile != nil, bKnown = bProfile.profile != nil
+                    let aKnown = aProfile.profile != nil && a.color != nil
+                    let bKnown = bProfile.profile != nil && b.color != nil
                     if aKnown != bKnown { return aKnown }
                     let aColor = filament.color?.distance(to: a.color) ?? 0, bColor = filament.color?.distance(to: b.color) ?? 0
                     if aColor != bColor { return aColor < bColor }
@@ -212,7 +222,7 @@ public enum PrinterSync {
             }
             if spool.color == nil { warnings.append(.missingColor) }
             let resolved = resolve(spool, profiles: profiles, ids: ids, preferred: filament.profileName)
-            if let warning = resolved.warning { warnings.append(warning) }
+            if let warning = resolved.warning, !warnings.contains(warning) { warnings.append(warning) }
             return PrinterSyncMatch(filament: filament, spool: spool, profile: resolved.profile, warnings: warnings)
         }
     }
@@ -225,7 +235,13 @@ public enum PrinterSync {
             let keys = ids.candidates(for: preset)
             description = keys.joined(separator: " / ")
             // An unrecognized reported ID remains an ID, even when the material is known.
-            matches = profiles.filter { !$0.presetIDs.isDisjoint(with: keys) }
+            let identified = profiles.filter { !$0.presetIDs.isDisjoint(with: keys) }
+            matches = identified.filter { profile in
+                guard let reported = normalized(spool.material), let actual = normalized(profile.material) else { return true }
+                // Bambu reports support material as "PLA-S", while its profile says "PLA".
+                return reported == actual || reported == actual + "-S"
+            }
+            if !identified.isEmpty && matches.isEmpty { return (nil, .differentMaterial) }
         } else if let material = normalized(spool.material) {
             description = material
             matches = profiles.filter { normalized($0.material) == material }
