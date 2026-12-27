@@ -39,6 +39,12 @@ Die Tests laufen mit Swift 6 über `swift test --jobs 6` im Paketordner.
 - Im Cloud-Modus kann die App die geslicte 3MF über FTPS senden. Der Nutzer startet sie am Drucker. Ein gesetztes Bit 29 im 64-Bit-Hexfeld `print.fun` signalisiert, dass der Drucker signierte Steuerbefehle verlangt. PrinterKit sperrt dann Start, Pause, Fortsetzen, Stopp und Licht lokal. Das Merkmal war laut Projektmessung am 26.12.2026 auf dem H2D mit Firmware 01.04.20.00 gesetzt. Die Übertragung und der Start am H2D-Display stehen zur Abnahme aus. [Scan to Make #904](https://github.com/DMontgomery40/scan-to-make/issues/904), [Bambuddy #36 zum FTPS-Zugriff im Cloud-Modus](https://github.com/maziggy/bambuddy/issues/36).
 - Der Druckstart verwendet je nach Druckerprofil einen Dateipfad unter `file:///sdcard/` oder `ftp:///`. Das Standardprofil verwendet `file:///sdcard/`. Prüfen, ob das Zielgerät ein anderes URL-Format, zusätzliche Befehlsfelder oder eine Prüfsumme benötigt. Bei eingeschränkten Firmwareversionen muss die vom Hersteller vorgesehene LAN-Freigabe verfügbar sein. [Bambu Lab zum Entwicklermodus](https://blog.bambulab.com/updates-and-third-party-integration-with-bambu-connect/), [Modellvarianten](https://synman.github.io/bambu-printer-manager/mqtt-protocol-reference/#start-print-3mf-file).
 
+### Kamera
+
+- Bambu P1/A1: TLS-Port 6000, 80 Byte Anmeldung, danach je Bild 16 Byte Kopf und ein JPEG. Alle anderen: RTSP über TLS auf Port 322, H.264 über dieselbe Verbindung (`RTSPSession`, `H264Assembler`). Es gilt das gemerkte Zertifikat des Druckers. Ist der Port zu, muss am Drucker „LAN Only Liveview“ eingeschaltet werden.
+- Moonraker und OctoPrint: Einzelbilder über die dort eingetragene Webcam, höchstens fünf je Sekunde. Der API-Schlüssel geht nie an die Kamera.
+- Geprüft mit nachgestellten Gegenstellen und einem echten H.264-Strom aus ffmpeg, nicht an einer echten Kamera.
+
 ### Moonraker und OctoPrint
 
 API-Schlüssel gehen in den Header `X-Api-Key`. URLSession nutzt die normale Serverzertifikatsprüfung für HTTPS und lehnt Weiterleitungen ab. G-Code-Uploads verwenden Multipart mit Fortschritt. Der Druck startet über einen eigenen Befehl. Beide Clients verlangen den bestätigten Speicherpfad. Meldet der Server einen bereits gestarteten oder eingereihten Druck, stellt der Client keinen Beleg aus. Bleibt nach der Übertragung der Zielpfad unklar, verfallen alle bisherigen Belege, da der Server Dateinamen vereinheitlichen kann.

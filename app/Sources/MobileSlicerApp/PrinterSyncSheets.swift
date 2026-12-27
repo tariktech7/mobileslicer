@@ -6,6 +6,8 @@ import EngineClient
 struct PrinterAddSheet: View {
     let store: PrinterSyncStore
     @Environment(\.dismiss) private var dismiss
+    /// nil is Bambu Lab
+    @State private var host: SyncPrinter.Host?
     @State private var name = ""
     @State private var address = ""
     @State private var serial = ""
@@ -16,6 +18,23 @@ struct PrinterAddSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker(tr("Verbindung"), selection: $host) {
+                        Text(verbatim: "Bambu Lab").tag(SyncPrinter.Host?.none)
+                        Text(verbatim: "Klipper").tag(SyncPrinter.Host?.some(.moonraker))
+                        Text(verbatim: "OctoPrint").tag(SyncPrinter.Host?.some(.octoPrint))
+                    }.pickerStyle(.segmented)
+                }.disabled(store.testing)
+                if let host {
+                    Section {
+                        TextField("Name (optional)", text: $name)
+                        TextField(tr("Adresse, z. B. 192.168.x.x"), text: $address).keyboardType(.URL).textInputAutocapitalization(.never)
+                        SecureField(host == .octoPrint ? tr("API-Schlüssel") : tr("API-Schlüssel (meist nicht nötig)"), text: $code)
+                        Text(host == .octoPrint ? tr("Den API-Schlüssel erstellst du in OctoPrint unter Einstellungen, Application Keys. Die Adresse ist dieselbe wie im Browser.")
+                             : tr("Die Adresse ist dieselbe wie für Mainsail oder Fluidd im Browser. Der Drucker braucht Klipper mit Moonraker."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }.autocorrectionDisabled().disabled(store.testing)
+                } else {
                 Section("Bambu LAN") {
                     TextField("Name (optional)", text: $name)
                     TextField(tr("IP-Adresse"), text: $address).keyboardType(.URL)
@@ -24,12 +43,13 @@ struct PrinterAddSheet: View {
                     Text(tr("Seriennummer und LAN-Zugangscode findest du am Drucker. Der Abgleich funktioniert im erreichbaren Heimnetz."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }.autocorrectionDisabled().disabled(store.testing)
+                }
                 if let problem { Section { Label(problem, systemImage: "exclamationmark.circle") } }
                 Section {
                     if store.testing { ProgressView(tr("Verbindung wird geprüft …")).frame(minHeight: 44) }
                     else {
                         Button(tr("Verbindung testen und speichern")) { test() }
-                            .frame(minHeight: 44).disabled(address.isEmpty || serial.isEmpty || code.isEmpty)
+                            .frame(minHeight: 44).disabled(address.isEmpty || (host == nil && (serial.isEmpty || code.isEmpty)) || (host == .octoPrint && code.isEmpty))
                     }
                 }
             }
@@ -64,7 +84,8 @@ struct PrinterAddSheet: View {
         task = Task {
             defer { task = nil }
             do {
-                try await store.add(name: name, address: address, serial: serial, code: code)
+                if let host { try await store.add(host, name: name, address: address, key: code) }
+                else { try await store.add(name: name, address: address, serial: serial, code: code) }
                 code = ""
                 dismiss()
             } catch is CancellationError {

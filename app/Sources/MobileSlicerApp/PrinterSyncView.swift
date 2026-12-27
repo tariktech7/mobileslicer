@@ -18,6 +18,9 @@ struct PrinterSyncView: View {
     let openReview: @MainActor () -> Void
     @Environment(\.colorScheme) private var scheme
     @State private var panel: Panel?
+    @State private var stopping = false
+    @State private var controlProblem: String?
+    @State private var modelAsked: Set<UUID> = []
     private var colors: Palette { Palette(scheme: scheme) }
 
     var body: some View {
@@ -27,18 +30,21 @@ struct PrinterSyncView: View {
                 if let printer = store.selected {
                     connection(printer)
                     installed(printer)
+                    PrinterCameraCard(store: store, printer: printer).id(printer.id)
                     if let reading = printer.reading {
                         telemetry(reading)
                         spools(reading)
                         if let error = store.catalogError {
                             Text(error).font(.footnote).foregroundStyle(colors.secondary)
                         }
+                        if printer.host == nil {
                         Button(action: openReview) {
                             Label(tr("Filamente vom Drucker übernehmen"), systemImage: "square.and.arrow.down")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .prominentButton()
                         .disabled(engine == nil || reading.spools.isEmpty)
+                        }
                         if engine == nil {
                             Text(tr("Engine nicht enthalten")).font(.footnote).foregroundStyle(colors.secondary)
                         }
@@ -48,7 +54,7 @@ struct PrinterSyncView: View {
                     }
                 } else {
                     ContentUnavailableView(tr("Kein Drucker hinzugefügt"), systemImage: "printer",
-                                           description: Text(tr("Füge deinen Bambu-Drucker für den Abgleich im Heimnetz hinzu. Bei anderen Druckern wählst du nur das Modell und exportierst den G-Code.")))
+                                           description: Text(tr("Füge deinen Drucker im Heimnetz hinzu: Bambu Lab, Klipper oder OctoPrint. Für alle anderen wählst du nur das Modell und exportierst den G-Code.")))
                     VStack(spacing: 0) {
                         hardwareRow(tr("Druckermodell zum Slicen"), value: profileModel ?? tr("Nicht angegeben"), panel: .model)
                     }.settingsCard(colors)
@@ -58,13 +64,23 @@ struct PrinterSyncView: View {
         }
         .background(colors.background)
         .task(id: "\(engine != nil) \(profileModel ?? "")") { await store.refreshCatalog(engine) }
-        .sheet(item: $panel) { item in
+        .alert(tr("Druck abbrechen?"), isPresented: $stopping) {
+            Button(tr("Weiterdrucken"), role: .cancel) {}
+            Button(tr("Druck abbrechen"), role: .destructive) { control(.stop) }
+        } message: { Text(tr("Der Druck lässt sich danach nicht fortsetzen.")) }
+        .sheet(item: $panel, onDismiss: {
+            // The profile decides how the machine moves, so a new printer needs its model right away.
+            if let printer = store.selected, printer.host != nil, printer.model == nil, engine != nil, !modelAsked.contains(printer.id) {
+                modelAsked.insert(printer.id)
+                panel = .model
+            }
+        }) { item in
             switch item {
             case .add: PrinterAddSheet(store: store)
             case .model:
                 if let engine {
                     PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel,
-                                      bambuOnly: store.selected != nil, choose: chooseModel)
+                                      bambuOnly: store.selected.map { $0.host == nil } ?? false, choose: chooseModel)
                 } else {
                     unavailableSheet(tr("Druckermodell"), text: tr("Die Engine ist noch nicht gestartet."))
                 }
@@ -143,13 +159,15 @@ struct PrinterSyncView: View {
             Text(tr("Im Drucker verbaut")).font(.headline).padding(.horizontal, 14).padding(.vertical, 12)
             Divider()
             hardwareRow(tr("Druckermodell"), value: printer.modelLabel ?? tr("Nicht angegeben"), panel: .model)
-            Divider()
-            hardwareRow(tr("Druckplatte"), value: printer.bed?.label ?? tr("Nicht angegeben"), panel: .bed)
+            if printer.host == nil {
+                Divider()
+                hardwareRow(tr("Druckplatte"), value: printer.bed?.label ?? tr("Nicht angegeben"), panel: .bed)
+            }
             if let nozzles = printer.reading?.nozzles, !nozzles.isEmpty {
                 ForEach(nozzles) { nozzle in
                     Divider()
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(syncNozzleTitle(nozzle.id)).font(.subheadline.weight(.semibold))
+                        Text(printer.host == nil ? syncNozzleTitle(nozzle.id) : tr("Düse")).font(.subheadline.weight(.semibold))
                         Text(nozzleDescription(nozzle)).font(.footnote).foregroundStyle(colors.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 6)
@@ -197,9 +215,32 @@ struct PrinterSyncView: View {
                     if let value = reading.bedTemperature { Text(tr("Bett \(value.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0)))) °C")) }
                     if let value = reading.chamberTemperature { Text(tr("Kammer \(value.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0)))) °C")) }
                 }.font(.footnote).foregroundStyle(colors.secondary)
+                if store.selected?.host != nil, store.link == .online { controls }
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
             .settingsCard(colors)
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if [.running, .paused, .preparing].contains(store.activity) {
+            HStack(spacing: 10) {
+                if store.activity == .paused {
+                    Button { control(.resume) } label: { Label(tr("Fortsetzen"), systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 34) }
+                } else {
+                    Button { control(.pause) } label: { Label(tr("Pausieren"), systemImage: "pause.fill").frame(maxWidth: .infinity, minHeight: 34) }
+                }
+                Button(role: .destructive) { stopping = true } label: { Label(tr("Abbrechen"), systemImage: "stop.fill").frame(maxWidth: .infinity, minHeight: 34) }
+            }
+            .buttonStyle(.bordered).padding(.top, 4)
+        }
+        if let controlProblem { Label(controlProblem, systemImage: "exclamationmark.circle").font(.footnote) }
+    }
+
+    private func control(_ action: PrinterSyncStore.Control) {
+        controlProblem = nil
+        Task {
+            do { try await store.control(action) } catch { controlProblem = error.localizedDescription }
         }
     }
 

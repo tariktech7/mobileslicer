@@ -340,6 +340,10 @@ final class Workspace {
     var slicedEnding: String { usesBambuFiles ? ".gcode.3mf" : ".gcode" }
     var usesBambuFiles: Bool { profileModel?.hasPrefix("Bambu Lab") ?? true }
 
+    /// A Bambu Lab printer takes files for Bambu Lab, the others get plain G-code and can print it right away.
+    var printsDirectly: Bool { printerSync.selected?.host != nil }
+    var canSend: Bool { usesBambuFiles || printsDirectly }
+
     func cancelSlice() async {
         guard let engine, slicing else { return }
         _ = try? await engine.cancelSlice()
@@ -481,7 +485,7 @@ private struct WorkspaceView: View {
         }
         .sheet(isPresented: $model.choosingPrinterModel) {
             if let engine = model.engine {
-                PrinterModelSheet(engine: engine, selected: model.profileModel, bambuOnly: model.printerSync.selected != nil) { model.choosePrinterModel($0) }
+                PrinterModelSheet(engine: engine, selected: model.profileModel, bambuOnly: model.printerSync.selected.map { $0.host == nil } ?? false) { model.choosePrinterModel($0) }
             }
         }
         .onAppear { if scenePhase == .active { model.printerSync.setActive(true) } }
@@ -588,9 +592,9 @@ private struct WorkspaceView: View {
                     Button("Export") { Task { await model.exportSliced3MF() } }
                         .disabled(model.engine == nil || !model.hasToolpaths)
                 }.buttonStyle(.bordered).fixedSize()
-                if model.usesBambuFiles {
-                    Button { Task { await model.startSending() } } label: { Label(tr("Senden"), systemImage: "paperplane.fill") }
-                        .prominentButton().fixedSize().accessibilityLabel(tr("An Drucker senden"))
+                if model.canSend {
+                    Button { Task { await model.startSending() } } label: { Label(model.printsDirectly ? tr("Drucken") : tr("Senden"), systemImage: model.printsDirectly ? "printer.fill" : "paperplane.fill") }
+                        .prominentButton().fixedSize().accessibilityLabel(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden"))
                         .disabled(model.engine == nil || !model.hasToolpaths || model.checkingPrinter)
                 }
                 }
@@ -868,11 +872,11 @@ private struct WorkspaceView: View {
                 // Slicing again would give the same result. The button returns as soon as something changes.
                 if model.area == .edit {
                     sideAction(tr("Vorschau")) { navigate(.preview) }
-                } else if model.usesBambuFiles {
+                } else if model.canSend {
                     sideAction("Export") { Task { await model.exportSliced3MF() } }
                 }
-                if model.usesBambuFiles {
-                    mainAction(tr("An Drucker senden"), "paperplane.fill") { Task { await model.startSending() } }
+                if model.canSend {
+                    mainAction(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden"), model.printsDirectly ? "printer.fill" : "paperplane.fill") { Task { await model.startSending() } }
                 } else {
                     mainAction(tr("G-Code exportieren"), "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
                 }

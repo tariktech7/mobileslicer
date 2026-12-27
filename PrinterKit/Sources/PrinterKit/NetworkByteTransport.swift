@@ -60,6 +60,8 @@ public actor NetworkByteTransport: ByteTransport {
                 switch state {
                 case .ready: Task { await self?.finishOpen(nil) }
                 case .failed, .cancelled: Task { await self?.finishOpen(.unreachable) }
+                // Nobody listens on this port. Waiting for a better network does not change that.
+                case .waiting(.posix(.ECONNREFUSED)): Task { await self?.finishOpen(.unreachable) }
                 default: break
                 }
             }

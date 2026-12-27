@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.12",
+          "buildVersion": "12",
+          "date": "2026-12-27",
+          "localizedDescription": "local check",
+          "size": 100458957,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.12/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.11",
           "buildVersion": "11",
           "date": "2026-12-27",
@@ -91,7 +100,7 @@
       "appPermissions": {
         "entitlements": [],
         "privacy": {
-          "NSLocalNetworkUsageDescription": "MobileSlicer reads the printer status and the loaded filaments and sends your print files to the printer in your local network."
+          "NSLocalNetworkUsageDescription": "MobileSlicer reads the printer status and the loaded filaments, shows its camera if you turn it on, and sends your print files to the printer in your local network."
         }
       }
     }

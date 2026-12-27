@@ -25,6 +25,8 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
     case invalidResponse
     case commandRejected
     case printStartUnconfirmed
+    case cameraOff
+    case cameraMissing
     case httpStatus(Int)
 
     /// The app stores the language chosen by the user under this key.
@@ -47,6 +49,8 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .invalidResponse: "The printer's answer is invalid."
         case .commandRejected: "The printer rejected the command."
         case .printStartUnconfirmed: "The start of the print is not confirmed. Please check the printer."
+        case .cameraOff: "The printer does not share its camera. Turn on “LAN Only Liveview” in the printer's settings, then try again."
+        case .cameraMissing: "The printer reports no camera with a usable picture."
         case .httpStatus(let code): "The printer answered with HTTP \(code)."
         }
     }
@@ -68,6 +72,8 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .invalidResponse: "Die Druckerantwort ist ungültig."
         case .commandRejected: "Der Drucker hat den Befehl abgelehnt."
         case .printStartUnconfirmed: "Der Druckstart ist unbestätigt. Bitte den Zustand am Drucker prüfen."
+        case .cameraOff: "Der Drucker gibt seine Kamera nicht frei. Schalte in den Einstellungen am Drucker „LAN Only Liveview“ ein und versuche es erneut."
+        case .cameraMissing: "Der Drucker meldet keine Kamera mit nutzbarem Bild."
         case .httpStatus(let code): "Der Drucker antwortete mit HTTP \(code)."
         }
     }

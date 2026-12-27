@@ -30,6 +30,18 @@ extension Workspace {
             problem = tr("Füge zuerst deinen Drucker hinzu. Danach kannst du das Ergebnis direkt senden.")
             return
         }
+        if let printer = printerSync.selected, printer.host != nil {
+            // G-code of another machine can damage the printer.
+            guard let own = printer.model else {
+                area = .printer
+                problem = tr("Wähle zuerst das Druckermodell von „\(printer.name)“ und slice dann neu.")
+                return
+            }
+            guard own == profileModel else {
+                problem = tr("Die Platte ist für „\(profileModel ?? "–")“ geslict, „\(printer.name)“ ist aber ein „\(own)“. Stelle in den Einstellungen deinen Drucker ein und slice neu.")
+                return
+            }
+        }
         if !checked, !printerAlreadyReviewed, await needsPrinterReview(.send) { return }
         await dialogs.untilNoSheet()
         guard hasToolpaths else { return }
@@ -45,12 +57,14 @@ extension Workspace {
 
     /// Returns the name under which the file is on the printer.
     func sendSliced(name: String, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+        let direct = printsDirectly
         guard let engine, hasToolpaths else { throw PrinterConnectionError.invalidFile }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent(name + ".gcode.3mf")
-        try await engine.export(.sliced3MF(plate: project?.currentPlate ?? 0), to: file)
+        let file = folder.appendingPathComponent(name + (direct ? ".gcode" : ".gcode.3mf"))
+        let plate = project?.currentPlate ?? 0
+        try await engine.export(direct ? .gcode(plate: plate) : .sliced3MF(plate: plate), to: file)
         try Task.checkCancellation()
         return try await printerSync.send(file, progress: progress)
     }
@@ -58,13 +72,14 @@ extension Workspace {
 
 @MainActor
 struct PrinterSendSheet: View {
-    private enum Phase: Equatable { case ready, sending(Double), done(String), failed(String) }
+    private enum Phase: Equatable { case ready, sending(Double), done(String), starting, started, failed(String) }
 
     let model: Workspace
     @State private var name: String
     @State private var phase = Phase.ready
     @State private var task: Task<Void, Never>?
     @State private var handyMissing = false
+    @State private var confirming = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     private var colors: Palette { Palette(scheme: scheme) }
@@ -74,7 +89,12 @@ struct PrinterSendSheet: View {
         _name = State(initialValue: model.suggestedFileName)
     }
 
-    private var sending: Bool { if case .sending = phase { true } else { false } }
+    private var sending: Bool {
+        switch phase {
+        case .sending, .starting: true
+        default: false
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -83,7 +103,12 @@ struct PrinterSendSheet: View {
                     switch phase {
                     case .ready, .failed: form
                     case .sending(let fraction): progress(fraction)
-                    case .done(let file): finished(file)
+                    case .done(let file): if model.printsDirectly { uploaded(file) } else { finished(file) }
+                    case .starting: ProgressView(tr("Druck wird gestartet …"))
+                    case .started:
+                        Label(tr("Druck gestartet"), systemImage: "checkmark.circle.fill")
+                            .font(.title3.weight(.semibold)).foregroundStyle(colors.accent)
+                        Text(tr("Fortschritt, Pause und Abbruch findest du im Tab Drucker."))
                     }
                 }
                 .padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
@@ -91,7 +116,7 @@ struct PrinterSendSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .background(colors.background)
             .safeAreaInset(edge: .bottom) { bottomBar }
-            .navigationTitle(tr("An Drucker senden")).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if !sending { CloseButton { dismiss() } }
@@ -100,6 +125,12 @@ struct PrinterSendSheet: View {
         }
         .tint(colors.accent)
         .interactiveDismissDisabled(sending)
+        .alert(tr("Druck jetzt starten?"), isPresented: $confirming) {
+            Button(tr("Abbrechen"), role: .cancel) {}
+            Button(tr("Druck starten")) { if case .done = phase { start() } else { send(thenPrint: true) } }
+        } message: {
+            Text(tr("„\(model.printerSync.selected?.name ?? "")“ heizt auf und druckt los. Ist die Druckplatte leer und das richtige Filament eingelegt?"))
+        }
         .onDisappear { task?.cancel() }
     }
 
@@ -118,11 +149,12 @@ struct PrinterSendSheet: View {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(colors.secondary).frame(width: 32, height: 44)
                     }.accessibilityLabel(tr("Namen löschen"))
                 }
-                Text(".gcode.3mf").font(.subheadline).foregroundStyle(colors.secondary)
+                Text(model.printsDirectly ? ".gcode" : ".gcode.3mf").font(.subheadline).foregroundStyle(colors.secondary)
             }
             .padding(.horizontal, 14).frame(minHeight: 50)
             .background(colors.surface, in: RoundedRectangle(cornerRadius: 14))
-            Text(tr("Unter diesem Namen findest du den Druck in Bambu Handy.")).font(.footnote).foregroundStyle(colors.secondary)
+            Text(model.printsDirectly ? tr("Unter diesem Namen liegt die Datei auf dem Drucker. Eine Datei mit demselben Namen wird ersetzt.")
+                 : tr("Unter diesem Namen findest du den Druck in Bambu Handy.")).font(.footnote).foregroundStyle(colors.secondary)
         }
         HStack(spacing: 12) {
             Image(systemName: "printer").foregroundStyle(colors.accent)
@@ -183,15 +215,40 @@ struct PrinterSendSheet: View {
         }
     }
 
+    @ViewBuilder private func uploaded(_ file: String) -> some View {
+        Label(tr("Auf dem Drucker angekommen"), systemImage: "checkmark.circle.fill")
+            .font(.title3.weight(.semibold)).foregroundStyle(colors.accent)
+        Text(file).font(.subheadline).foregroundStyle(colors.secondary)
+        if printerBusy { Text(tr("Der Drucker arbeitet noch. Starte die Datei, sobald er fertig ist.")).font(.subheadline) }
+    }
+
+    @ViewBuilder private var directBar: some View {
+        switch phase {
+        case .ready, .failed:
+            VStack(spacing: 6) {
+                if !printerBusy { mainButton(tr("Drucken"), "printer.fill") { confirming = true } }
+                Button(tr("Nur hochladen")) { send(thenPrint: false) }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            }
+        case .done: mainButton(tr("Drucken"), "printer.fill") { confirming = true }.disabled(printerBusy).opacity(printerBusy ? 0.5 : 1)
+        case .started: mainButton(tr("Zum Drucker"), "printer") { model.area = .printer; dismiss() }
+        case .sending:
+            Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }.font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+        case .starting: EmptyView()
+        }
+    }
+
     private var bottomBar: some View {
         Group {
+            if model.printsDirectly { directBar } else {
             switch phase {
-            case .ready: mainButton(tr("Jetzt senden"), "paperplane.fill", action: send)
-            case .failed: mainButton(tr("Erneut senden"), "arrow.clockwise", action: send)
+            case .ready: mainButton(tr("Jetzt senden"), "paperplane.fill") { send(thenPrint: false) }
+            case .failed: mainButton(tr("Erneut senden"), "arrow.clockwise") { send(thenPrint: false) }
             case .sending:
                 Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
             case .done: mainButton(tr("Bambu Handy öffnen"), "arrow.up.forward.app", action: openHandy)
+            case .starting, .started: EmptyView()
+            }
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: 620).frame(maxWidth: .infinity)
@@ -205,7 +262,22 @@ struct PrinterSendSheet: View {
         }.buttonStyle(.plain)
     }
 
-    private func send() {
+    private func start() {
+        guard !sending, !printerBusy else { return }
+        phase = .starting
+        task = Task { await startNow() }
+    }
+
+    private func startNow() async {
+        phase = .starting
+        do {
+            try await model.printerSync.startPrint()
+            phase = .started
+        } catch { phase = .failed(error.localizedDescription) }
+    }
+
+    /// `thenPrint` only after the user confirmed the start.
+    private func send(thenPrint: Bool) {
         guard !sending else { return }
         name = model.rememberFileName(name)
         phase = .sending(0)
@@ -215,7 +287,10 @@ struct PrinterSendSheet: View {
                     // Reports can arrive out of order.
                     if case .sending(let shown) = phase, fraction > shown { phase = .sending(fraction) }
                 }
+                try Task.checkCancellation()
                 phase = .done(file)
+                // Someone else may have started a print during the upload.
+                if thenPrint, !printerBusy { await startNow() }
             } catch {
                 phase = Task.isCancelled ? .ready : .failed(error.localizedDescription)
             }

@@ -25,8 +25,9 @@ RULES = PUBLIC[-7:]  # erscheinen auch ohne neue App-Version
 BUNDLE_ID = "com.dadoit.mobileslicer"
 # Persönliche Angaben und Geheimnisse, die nie öffentlich werden dürfen.
 # Rundrufadressen (.255) stehen fest in OrcaSlicer.
+# Die vollständigen privaten Netzbereiche der Norm (RFC 1918) verraten nichts.
 FORBIDDEN = re.compile(
-    rb"\b(?:094|093|00M|03W|01P|01S|22E|039|030)[0-9A-Z]{12}\b|192\.168\.\d+\.(?!255\b)\d+|Users[\\/]+Tarik|WorkBuddy"
+    rb"\b(?:094|093|00M|03W|01P|01S|22E|039|030)[0-9A-Z]{12}\b|192\.168\.(?!0\.0/16\b)\d+\.(?!255\b)\d+|Users[\\/]+Tarik|WorkBuddy"
     rb"|gh[posu]_[A-Za-z0-9]{20,}|BEGIN [A-Z ]*PRIVATE KEY|[A-Za-z0-9._-]+@gmail\.com")
 
 

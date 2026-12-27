@@ -14,7 +14,8 @@ PATTERNS = {
     "Zugangsdaten": rb"(?i)(?:access_?code|password|passwd|api_?key|secret|token)[\"']?\s*(?::\s*String\s*)?[:=]\s*[\"'](?P<wert>[^\"'\s\\]{6,})[\"']",
     "Seriennummer eines Druckers": rb"\b(?:094|093|00M|03W|01P|01S|22E|039|030)[0-9A-Z]{12}\b",
     # Rundrufadressen (.255) stehen fest in OrcaSlicer.
-    "Adresse im Heimnetz": rb"\b(?:192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3})\.(?!255\b)\d{1,3}\b",
+    # Die vollständigen privaten Netzbereiche der Norm (RFC 1918) verraten nichts.
+    "Adresse im Heimnetz": rb"\b(?!192\.168\.0\.0/16\b|10\.0\.0\.0/8\b|172\.16\.0\.0/12\b)(?:192\.168\.\d{1,3}|10\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3})\.(?!255\b)\d{1,3}\b",
     "E-Mail-Adresse": rb"[\w.%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}\b",
     "Pfad mit Benutzername": rb"(?i)\b[A-Z]:[\\/]+Users[\\/]+\w+|/mnt/c/Users/\w+|(?<![\w.])/Users/\w+",
 }

@@ -6,8 +6,15 @@ import EngineClient
 import PrinterKit
 
 struct SyncPrinter: Codable, Equatable, Identifiable, Sendable {
+    /// Software that takes G-code and starts prints. nil is a Bambu Lab printer.
+    enum Host: String, Codable, Sendable { case moonraker, octoPrint }
+
     let id: UUID
+    /// IP address of a Bambu Lab printer, otherwise the web address
     let address: String
+    var host: Host?
+    /// The user wants to see the live picture. Off unless switched on.
+    var camera: Bool?
     var name: String
     var model: String?
     var modelLabel: String?
@@ -95,7 +102,29 @@ struct PrinterReading: Codable, Equatable, Sendable {
                 return Self.spool(tray, id: "external-\(nozzle)", title: tr("Externe Spule"), nozzle: nozzle, active: active)
             }
         }
-        status = switch state.printStatus {
+        status = Self.text(state.printStatus)
+        percent = state.progressPercent
+        remainingMinutes = state.remainingMinutes
+        bedTemperature = state.bed.current
+        chamberTemperature = state.chamber.current
+    }
+
+    /// Klipper and OctoPrint know nothing about spools and nozzle sizes.
+    init(_ snapshot: PrinterSnapshot, time: Date = .now) {
+        self.time = time
+        nozzles = snapshot.nozzle.current == nil ? [] : [Nozzle(id: 0, diameter: nil, material: nil, flow: nil,
+                                                                  current: snapshot.nozzle.current, target: snapshot.nozzle.target)]
+        units = []
+        external = []
+        status = Self.text(snapshot.status)
+        percent = snapshot.progressPercent.map { Int(min(100, max(0, $0))) }
+        remainingMinutes = snapshot.remainingSeconds.map { max(0, $0) / 60 }
+        bedTemperature = snapshot.bed.current
+        chamberTemperature = snapshot.chamber.current
+    }
+
+    private static func text(_ status: BambuState.PrintStatus?) -> String? {
+        switch status {
         case .idle: tr("Bereit")
         case .preparing: tr("Bereitet vor")
         case .slicing: tr("Slicet")
@@ -105,10 +134,6 @@ struct PrinterReading: Codable, Equatable, Sendable {
         case .failed: tr("Druckfehler")
         case .unknown, nil: nil
         }
-        percent = state.progressPercent
-        remainingMinutes = state.remainingMinutes
-        bedTemperature = state.bed.current
-        chamberTemperature = state.chamber.current
     }
 
     private static func spool(_ tray: BambuState.Tray, id: String, title: String, nozzle: Int?, active: Bool) -> SyncSpool {
@@ -134,11 +159,12 @@ struct PrinterCredentials: Codable, Sendable, CustomStringConvertible, CustomRef
 }
 
 enum PrinterSyncIssue: LocalizedError, Sendable {
-    case address, serial, code, noStatus, missingCredentials, storage, interrupted, changedReading
+    case address, webAddress, serial, code, noStatus, missingCredentials, storage, interrupted, changedReading
 
     var errorDescription: String? {
         switch self {
         case .address: tr("Gib eine gültige IPv4- oder IPv6-Adresse ein.")
+        case .webAddress: tr("Gib die Adresse ein, unter der du den Drucker im Browser öffnest, zum Beispiel 192.168.x.x oder drucker.local.")
         case .serial: tr("Die Seriennummer darf nur aus Buchstaben und Ziffern bestehen.")
         case .code: tr("Gib den LAN-Zugangscode vom Druckerdisplay ein.")
         case .noStatus: tr("Der Drucker hat keinen Status gemeldet. Prüfe Seriennummer und Netzwerk.")
@@ -147,6 +173,12 @@ enum PrinterSyncIssue: LocalizedError, Sendable {
         case .interrupted: tr("Die Verbindung wurde getrennt.")
         case .changedReading: tr("Die Filamentbelegung hat sich geändert. Prüfe den neuen Vorschlag.")
         }
+    }
+
+    static func webAddress(_ text: String, host: SyncPrinter.Host) throws -> URL {
+        let kind: HTTPPrinterKind = host == .moonraker ? .moonraker : .octoPrint
+        guard let url = kind.address(text) else { throw Self.webAddress }
+        return url
     }
 
     static func validate(address: String, credentials: PrinterCredentials) throws {

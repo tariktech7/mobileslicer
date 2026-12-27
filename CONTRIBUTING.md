@@ -25,6 +25,7 @@ Security problems: please [report them privately](https://github.com/tariktech7/
 **Without code**
 - Slice for a printer other than the Bambu Lab H2D, check the G-code in the preview, print it with someone nearby and report how it went.
 - Try sending to other Bambu Lab printers (X1, P1, A1, H2S). Only the H2D is tested.
+- Print from the app on a printer with Klipper or OctoPrint, and try the camera. Both are only tested against simulated printers.
 - Try big or unusual 3MF projects. Describe the file, please don't upload private ones.
 - Tell us whether the app starts on iOS 17.
 
@@ -32,6 +33,6 @@ Security problems: please [report them privately](https://github.com/tariktech7/
 - iOS 17: the app links `SwiftUICore` directly, which probably keeps it from starting there.
 - Opening STEP files: OCCT is left out of the iOS build at the moment (`MS_ENABLE_STEP`).
 - Interface for height range settings, purge volumes and the wipe tower.
-- Sending to Klipper and OctoPrint: `PrinterKit` has both connections, the app doesn't use them yet.
+- Direct printing for more printers, for example PrusaLink. `PrinterKit` shows how Klipper and OctoPrint do it.
 - More languages: `English.json` shows all texts. The app only knows English and German so far.
 - Building on a Mac or another Linux distribution, see [BUILDING.md](BUILDING.md).

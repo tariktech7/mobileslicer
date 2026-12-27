@@ -7,6 +7,22 @@ public enum HTTPPrinterKind: Equatable, Sendable {
     case moonraker, octoPrint
 }
 
+extension HTTPPrinterKind {
+    /// People type what they see in the browser. Moonraker answers on its own port.
+    public func address(_ text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = text.contains("://")
+        guard !text.isEmpty, var parts = URLComponents(string: typed ? text : "http://" + text),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""), parts.host?.isEmpty == false,
+              parts.user == nil, parts.password == nil else { return nil }
+        if self == .moonraker, !typed, parts.port == nil { parts.port = 7125 }
+        if parts.path == "/" { parts.path = "" }
+        parts.query = nil
+        parts.fragment = nil
+        return parts.url
+    }
+}
+
 private final class PrinterHTTPDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     private let headerBytes: Int64
     private let fileBytes: Int64
@@ -126,6 +142,54 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
             if let cameras = webcam["webcams"] as? [[String: Any]], !cameras.isEmpty { return true }
             return !(webcam["streamUrl"] as? String ?? "").isEmpty || !(webcam["stream"] as? String ?? "").isEmpty
         }
+    }
+
+    func camera() async throws -> HTTPPrinterCamera {
+        switch kind {
+        case .moonraker:
+            let json = try Self.object(await send(request("server/webcams/list")))
+            let list = (json["result"] as? [String: Any])?["webcams"] as? [[String: Any]] ?? []
+            for item in list where item["enabled"] as? Bool != false {
+                guard let url = picture(snapshot: item["snapshot_url"], stream: item["stream_url"], preferStream: false) else { continue }
+                var orientation = PrinterCameraOrientation()
+                orientation.flipHorizontal = item["flip_horizontal"] as? Bool ?? false
+                orientation.flipVertical = item["flip_vertical"] as? Bool ?? false
+                orientation.degrees = item["rotation"] as? Int ?? 0
+                return HTTPPrinterCamera(url: url, orientation: orientation, owner: owner)
+            }
+        case .octoPrint:
+            let json = try Self.object(await send(request("api/settings")))
+            guard let webcam = json["webcam"] as? [String: Any] else { break }
+            let compatible = (webcam["webcams"] as? [[String: Any]])?.lazy.compactMap { $0["compat"] as? [String: Any] }.first
+            // The snapshot address is meant for OctoPrint itself and often not reachable from outside.
+            if let url = picture(snapshot: webcam["snapshotUrl"] ?? compatible?["snapshot"],
+                                 stream: webcam["streamUrl"] ?? compatible?["stream"], preferStream: true) {
+                var orientation = PrinterCameraOrientation()
+                orientation.flipHorizontal = webcam["flipH"] as? Bool ?? false
+                orientation.flipVertical = webcam["flipV"] as? Bool ?? false
+                orientation.degrees = webcam["rotate90"] as? Bool == true ? 270 : 0
+                return HTTPPrinterCamera(url: url, orientation: orientation, owner: owner)
+            }
+        }
+        throw PrinterConnectionError.cameraMissing
+    }
+
+    /// Address of a single picture. mjpg-streamer and ustreamer offer it next to the stream.
+    private func picture(snapshot: Any?, stream: Any?, preferStream: Bool) -> URL? {
+        let stream = stream as? String ?? ""
+        let derived = stream.contains("action=stream") ? stream.replacingOccurrences(of: "action=stream", with: "action=snapshot")
+            : stream.hasSuffix("/stream") ? String(stream.dropLast(6)) + "snapshot" : ""
+        let given = snapshot as? String ?? ""
+        let text = preferStream && !derived.isEmpty || given.isEmpty ? derived : given
+        guard !text.isEmpty, var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        // Moonraker's own port has no pictures. They come from the web page of the printer.
+        if kind == .moonraker, [7125, 7130].contains(origin.port) { origin.port = nil }
+        origin.path = "/"
+        guard let base = origin.url, let url = URL(string: text, relativeTo: base)?.absoluteURL,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? "") else { return nil }
+        if ["localhost", "127.0.0.1", "::1", "[::1]"].contains(parts.host ?? "") { parts.host = origin.host }
+        return parts.url
     }
 
     func command(_ action: String, path: String? = nil) async throws {
@@ -283,6 +347,43 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
         } && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
             !$0.isEmpty && $0 != "." && $0 != ".."
         }
+    }
+}
+
+/// Reads single pictures as fast as the printer delivers them, at most five per second.
+public struct HTTPPrinterCamera: Sendable {
+    let url: URL
+    public let orientation: PrinterCameraOrientation
+    fileprivate let owner: PrinterHTTPSession
+
+    public func frames() -> PrinterCameraStream {
+        let (stream, continuation) = PrinterCameraStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let task = Task {
+            var failures = 0
+            while !Task.isCancelled {
+                let next = ContinuousClock.now + .milliseconds(200)
+                do {
+                    // The API key stays out: the camera may be a different device.
+                    let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    let (data, response) = try await owner.session.data(for: request)
+                    guard let status = (response as? HTTPURLResponse)?.statusCode else { throw PrinterConnectionError.invalidResponse }
+                    guard status == 200 else { throw PrinterConnectionError.httpStatus(status) }
+                    guard data.starts(with: [0xFF, 0xD8]) else { throw PrinterConnectionError.cameraMissing }
+                    continuation.yield(.jpeg(data))
+                    failures = 0
+                } catch {
+                    failures += 1
+                    if failures == 3 {
+                        continuation.finish(throwing: Task.isCancelled ? CancellationError() : PrinterConnectionError.network(error))
+                        return
+                    }
+                }
+                try? await Task.sleep(until: next)
+            }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 }
 
@@ -495,6 +596,8 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
             throw failure
         }
     }
+
+    public func camera() async throws -> HTTPPrinterCamera { try await client.camera() }
 
     private func addCamera(id: UUID) {
         if generation == id { available.insert(.camera) }

@@ -83,7 +83,8 @@ extension Workspace {
     }
 
     func needsPrinterReview(_ purpose: PrinterSyncReview.Purpose) async -> Bool {
-        guard let engine, let target = printerSync.selected else { return false }
+        // Klipper and OctoPrint report nothing that could be compared with the project.
+        guard let engine, let target = printerSync.selected, target.host == nil else { return false }
         guard !checkingPrinter, printerReview == nil, !writingPrinterSettings else { return true }
         checkingPrinter = true
         let document = syncDocumentID

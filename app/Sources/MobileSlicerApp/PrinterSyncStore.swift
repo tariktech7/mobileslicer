@@ -17,6 +17,7 @@ final class PrinterSyncStore {
     private(set) var selectedID: UUID?
     private(set) var link: Link = .offline
     private(set) var connectionError: String?
+    private(set) var activity: BambuState.PrintStatus?
     private(set) var testing = false
     private(set) var sending = false
     private(set) var certificate: Certificate?
@@ -26,7 +27,10 @@ final class PrinterSyncStore {
     private let defaults: UserDefaults
     private var active = false
     private var generation = UUID()
-    private var connection: BambuConnection?
+    private var connection: (any PrinterConnection)?
+    /// The same connection if it is a Bambu Lab printer
+    private var bambu: BambuConnection?
+    private var lastUpload: PrinterUpload?
     private var monitor: Task<Void, Never>?
     private var staleTimer: Task<Void, Never>?
     private var addTask: Task<(PrinterReading, Data), any Error>?
@@ -97,6 +101,33 @@ final class PrinterSyncStore {
         save()
     }
 
+    func setCamera(_ on: Bool, for id: UUID) {
+        guard let i = printers.firstIndex(where: { $0.id == id }) else { return }
+        printers[i].camera = on
+        save()
+    }
+
+    /// Opens the live picture on its own connection, so that it cannot disturb printing.
+    func camera() async throws -> (PrinterCameraStream, PrinterCameraOrientation) {
+        guard let printer = selected else { throw PrinterConnectionError.cameraMissing }
+        let credentials = try PrinterKeychain.load(printer.id)
+        if let host = printer.host {
+            let camera = try await Self.http(host, printer.address, key: credentials.code).camera()
+            return (camera.frames(), camera.orientation)
+        }
+        guard let pin = printer.fingerprint.flatMap(PrinterFingerprint.init(sha256:)) else {
+            throw PrinterConnectionError.certificateUntrusted
+        }
+        let camera = BambuCamera(host: printer.address, accessCode: credentials.code, kind: BambuCamera.kind(model: printer.model),
+                                 trust: PrinterCertificateTrust(savedFingerprint: pin) { _ in false })
+        return (camera.frames(), PrinterCameraOrientation())
+    }
+
+    private static func http(_ host: SyncPrinter.Host, _ address: String, key: String) throws -> HTTPPrinterConnection {
+        guard let url = URL(string: address) else { throw PrinterSyncIssue.webAddress }
+        return try HTTPPrinterConnection(kind: host == .moonraker ? .moonraker : .octoPrint, baseURL: url, apiKey: key.isEmpty ? nil : key)
+    }
+
     func setBed(_ bed: SyncBedTypes.Choice, for id: UUID) {
         guard let i = printers.firstIndex(where: { $0.id == id }) else { return }
         printers[i].bed = bed
@@ -123,6 +154,33 @@ final class PrinterSyncStore {
             catalog = nil
             catalogError = tr("Die Filamentprofile konnten nicht abgeglichen werden. \(error.localizedDescription)")
         }
+    }
+
+    func add(_ host: SyncPrinter.Host, name: String, address: String, key: String) async throws {
+        guard !testing else { throw PrinterConnectionError.busy }
+        let url = try PrinterSyncIssue.webAddress(address, host: host)
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let probe = try Self.http(host, url.absoluteString, key: key)
+        testing = true
+        connectionError = nil
+        defer {
+            testing = false
+            if active { synchronize() }
+        }
+        try await probe.connect()
+        await probe.disconnect()
+        try Task.checkCancellation()
+        let existing = printers.first { $0.address == url.absoluteString }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var record = existing ?? SyncPrinter(id: UUID(), address: url.absoluteString, name: url.host() ?? "Klipper")
+        record.host = host
+        if !trimmed.isEmpty { record.name = trimmed }
+        try PrinterKeychain.save(PrinterCredentials(serial: "", code: key), id: record.id)
+        if let index = printers.firstIndex(where: { $0.id == record.id }) { printers[index] = record }
+        else { printers.append(record) }
+        selectedID = record.id
+        defaults.set(record.id.uuidString, forKey: "printerSync.selected")
+        save()
     }
 
     func add(name: String, address: String, serial: String, code: String) async throws {
@@ -244,6 +302,7 @@ final class PrinterSyncStore {
 
     private func startMonitor(_ record: SyncPrinter) {
         link = .connecting
+        if let host = record.host { startMonitor(record, host: host); return }
         let id = generation
         monitor = Task { [weak self] in
             while !Task.isCancelled {
@@ -257,6 +316,7 @@ final class PrinterSyncStore {
                     let session = BambuConnection(host: record.address, serial: credentials.serial,
                                                   accessCode: credentials.code, trust: trust)
                     self?.connection = session
+                    self?.bambu = session
                     do {
                         try await session.connect()
                         try Task.checkCancellation()
@@ -270,6 +330,7 @@ final class PrinterSyncStore {
                                 self?.link = .offline
                             case .connected:
                                 if let bambu = snapshot.bambu {
+                                    self?.activity = snapshot.status
                                     self?.received(PrinterReading(bambu), from: record.id)
                                     self?.watchStatus(session, timeout: .seconds(30))
                                 } else {
@@ -288,6 +349,7 @@ final class PrinterSyncStore {
                     guard !Task.isCancelled, self?.generation == id else { return }
                     self?.staleTimer?.cancel()
                     self?.connection = nil
+                    self?.bambu = nil
                     self?.link = .offline
                     self?.connectionError = error.localizedDescription
                     if let failure = error as? PrinterConnectionError,
@@ -306,17 +368,60 @@ final class PrinterSyncStore {
         }
     }
 
+    /// These connections ask for the status themselves every two seconds and come back on their own.
+    private func startMonitor(_ record: SyncPrinter, host: SyncPrinter.Host) {
+        let id = generation
+        monitor = Task { [weak self] in
+            while !Task.isCancelled {
+                guard self?.generation == id else { return }
+                var session: HTTPPrinterConnection?
+                do {
+                    let printer = try Self.http(host, record.address, key: try PrinterKeychain.load(record.id).code)
+                    session = printer
+                    try await printer.connect()
+                    guard !Task.isCancelled, self?.generation == id else { throw CancellationError() }
+                    self?.connection = printer
+                    for await snapshot in await printer.states() {
+                        guard !Task.isCancelled, self?.generation == id else { break }
+                        switch snapshot.link {
+                        case .failed(let error): throw error
+                        case .disconnected: throw PrinterConnectionError.unreachable
+                        case .connecting: self?.link = .connecting
+                        case .reconnecting:
+                            self?.link = .offline
+                            self?.connectionError = PrinterConnectionError.unreachable.localizedDescription
+                        case .connected:
+                            self?.activity = snapshot.status
+                            self?.received(PrinterReading(snapshot), from: record.id)
+                        }
+                    }
+                    throw CancellationError()
+                } catch {
+                    await session?.disconnect()
+                    guard !Task.isCancelled, self?.generation == id else { return }
+                    self?.connection = nil
+                    self?.activity = nil
+                    self?.link = .offline
+                    self?.connectionError = error.localizedDescription
+                    let failure = error as? PrinterConnectionError
+                    if failure == .invalidAccessCode || failure == .authorizationRequired || error is PrinterSyncIssue { return }
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                }
+            }
+        }
+    }
+
     private func watchStatus(_ session: BambuConnection, timeout: Duration) {
         staleTimer?.cancel()
         staleTimer = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
-            guard !Task.isCancelled, let self, self.connection === session else { return }
+            guard !Task.isCancelled, let self, self.bambu === session else { return }
             if self.sending { self.watchStatus(session, timeout: timeout); return }
             // An idle printer may simply have nothing to report, so ask before giving up.
             if self.link == .online {
                 try? await session.requestStatus()
                 do { try await Task.sleep(for: .seconds(12)) } catch { return }
-                guard !Task.isCancelled, self.connection === session, !self.sending else { return }
+                guard !Task.isCancelled, self.bambu === session, !self.sending else { return }
             }
             // MQTT can answer pings indefinitely without sending status.
             // Wake the monitor so it reconnects and requests a full report.
@@ -338,7 +443,7 @@ final class PrinterSyncStore {
             sending = false
             UIApplication.shared.isIdleTimerDisabled = false
             if stopAfterSending { stopAfterSending = false; setActive(false) }
-            else if let connection, link == .online { watchStatus(connection, timeout: .seconds(30)) }
+            else if let bambu, link == .online { watchStatus(bambu, timeout: .seconds(30)) }
             endBackgroundTime()
         }
         #if MS_SCREENS
@@ -362,7 +467,27 @@ final class PrinterSyncStore {
             let fraction = state.totalBytes > 0 ? Double(state.bytesSent) / Double(state.totalBytes) : 0
             Task { @MainActor in progress(fraction) }
         }
+        lastUpload = receipt
         return receipt.path
+    }
+
+    /// Starts the file sent last. Only after the user confirmed it.
+    func startPrint() async throws {
+        guard selected?.host != nil, let connection else { throw PrinterConnectionError.unreachable }
+        guard let upload = lastUpload else { throw PrinterConnectionError.uploadNotConfirmed }
+        lastUpload = nil
+        try await connection.start(PrinterJob(upload: upload))
+    }
+
+    enum Control { case pause, resume, stop }
+
+    func control(_ action: Control) async throws {
+        guard let connection else { throw PrinterConnectionError.unreachable }
+        switch action {
+        case .pause: try await connection.pause()
+        case .resume: try await connection.resume()
+        case .stop: try await connection.stop()
+        }
     }
 
     private struct SendFailure: LocalizedError { let errorDescription: String? }
@@ -388,6 +513,9 @@ final class PrinterSyncStore {
         staleTimer?.cancel()
         monitor = nil
         staleTimer = nil
+        bambu = nil
+        activity = nil
+        lastUpload = nil
         if let previous = connection {
             connection = nil
             Task { await previous.disconnect() }

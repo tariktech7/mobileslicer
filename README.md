@@ -36,8 +36,10 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 - **Edit:** move, rotate, scale, cut, lay on face, arrange, use several plates, add basic shapes and negative parts. Paint colors, supports and seams onto the model.
 - **Settings:** the profiles and settings of OrcaSlicer, grouped like on the desktop. The ones you change most are under Favorites. Save your own process profiles.
 - **Preview:** toolpaths by line type, speed or filament, layer by layer.
-- **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code to export.
+- **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code.
+- **Klipper and OctoPrint:** send the print from the app and start it right away, after you confirm. Pause, resume and cancel are in the Printer tab. Klipper needs Moonraker. Not tested on a real printer yet.
 - **Bambu Lab on your home network:** read the filaments in the AMS and the installed nozzles, and send the print file to the printer's storage. This works without LAN-only mode. Only tested with an H2D so far.
+- **Camera:** off by default. Switch it on in the Printer tab to watch the print. Bambu Lab printers have to allow it first (LAN Only Liveview in the printer's settings). Not tested on a real printer yet.
 - **Calibration:** temperature, flow, pressure advance, retraction and more.
 - **Languages:** English and German.
 
@@ -46,8 +48,9 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 > [!WARNING]
 > This is an early beta. Check every print file in the preview and stay with the printer for the first print.
 
-- **Starting a print** does not work from the app yet. It copies the file to the printer, you start it in Bambu Handy or on the printer's screen.
+- **Starting a print on a Bambu Lab printer** does not work from the app. It copies the file to the printer, you start it in Bambu Handy under Files or on the printer's screen.
 - **Other printers than the H2D:** slicing is checked automatically for a few models, but nobody has reported a real print yet. If you try one, please [tell us](https://github.com/tariktech7/mobileslicer/issues/new/choose).
+- **Printers without Klipper or OctoPrint**, for example with PrusaLink, need the exported G-code.
 - **STEP files** cannot be opened yet.
 - **iOS 17** is untested. The app probably needs iOS 18 or newer.
 
