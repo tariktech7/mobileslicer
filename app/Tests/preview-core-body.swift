@@ -209,7 +209,9 @@
                 if kind == "event:preview" { last.data = data }
                 recording?(kind, args, data)
             }
-            for id in 1..<16 where id != 13 {
+            // MS_VIEWS=0 or 1 checks every second view, so that two runs can share the work.
+            let half = ProcessInfo.processInfo.environment["MS_VIEWS"].flatMap { Int($0) }
+            for id in 1..<16 where id != 13 && (half == nil || id == 2 || id % 2 == half) {
                 "{\"view_type\":\(id)}".withCString { orca_preview_set($0) }
                 _ = orca_gl_draw(); usleep(300_000)
                 let picture = gl.shot("v\(id)")

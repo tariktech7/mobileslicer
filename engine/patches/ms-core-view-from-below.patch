@@ -1,0 +1,100 @@
+--- a/Viewport.cpp
++++ b/Viewport.cpp
+@@ -827,6 +827,9 @@
+         m_current_plate_box = BoundingBoxf3(Vec3d(box.min.x() + origins[current].x(), box.min.y() + origins[current].y(), -1e10),
+                                             Vec3d(box.max.x() + origins[current].x(), box.max.y() + origins[current].y(), 1e10));
+     const bool dark = dark_mode();
++    // MobileSlicer: looking up from below, the plate must not hide the objects. As in Orca (Bed3D::render_system and
++    // PartPlate::render with bottom) only the grid and the outline stay.
++    const bool below = view(2, 2) < 0.f;
+     // Bed3D::DEFAULT_MODEL_COLOR(_DARK); the flat fill is 0.8x darker (Bed3D::render_default)
+     const float model_col[4] = {dark ? 0.255f : 0.3255f, dark ? 0.255f : 0.337f, dark ? 0.283f : 0.337f, 1.f};
+     const ColorRGBA fill_col(model_col[0] * 0.8f, model_col[1] * 0.8f, model_col[2] * 0.8f, 1.f);
+@@ -867,7 +870,8 @@
+         Eigen::Matrix4f t = Eigen::Matrix4f::Identity();
+         t(0, 3) = float(o.x()); t(1, 3) = float(o.y());
+         // bed: the printer's model (Bed3D::render_model) or the flat outline (render_default)
+-        if (m_bed_model) {
++        if (below) {
++        } else if (m_bed_model) {
+             Eigen::Matrix4f m = t;
+             m(0, 3) += float(box.center().x()); m(1, 3) += float(box.center().y()); m(2, 3) = -0.41f - 0.03f;
+             if (m_bed_model_bbl && shape.size() > 2) { m(0, 3) -= float(shape[2].x() / 2.0); m(1, 3) -= float(shape[2].y() / 2.0); }
+@@ -886,7 +890,7 @@
+             glDepthMask(GL_TRUE);
+         }
+         // the logo texture over the printable area (PartPlate::render_logo)
+-        if (m_bed_texture && active) {
++        if (m_bed_texture && active && !below) {
+             float x0 = float(box.min.x() + o.x()), x1 = float(box.max.x() + o.x()), y0 = float(box.min.y() + o.y()), y1 = float(box.max.y() + o.y());
+             float q[] = {x0, y0, -0.02f, 0, 1, 0, x1, y0, -0.02f, 1, 1, 0, x1, y1, -0.02f, 1, 0, 0,
+                          x0, y0, -0.02f, 0, 1, 0, x1, y1, -0.02f, 1, 0, 0, x0, y1, -0.02f, 0, 0, 0};
+@@ -911,7 +915,7 @@
+         // PartPlate::render_imex_zones: the copy / mirror zones, danger strips and margin bands, under the grid
+         {
+             std::lock_guard<std::mutex> il(m_imex_mutex);
+-            if (i < m_imex.size()) {
++            if (i < m_imex.size() && !below) {
+                 glDepthMask(GL_FALSE);
+                 for (auto &[tri, col] : m_imex[i].fills) {
+                     std::vector<float> t = tri;
+@@ -932,7 +936,7 @@
+         };
+         // PartPlate::render_icons
+         glDepthMask(GL_FALSE);
+-        for (int k = 0; k < 6 && active && !m_preview; ++k) {   // the preview only looks, it offers no plate actions
++        for (int k = 0; k < 6 && active && !m_preview && !below; ++k) {   // the preview only looks, it offers no plate actions
+             std::string name = PLATE_ICONS[k];
+             if (k == 3) name = m_plate_locked.size() > i && m_plate_locked[i] ? "plate_locked" : "plate_unlocked";
+             if (k == 4 && m_plate_has_settings.size() > i && m_plate_has_settings[i]) name = "plate_settings_changed";
+@@ -943,7 +947,7 @@
+         }
+         {   // the IDEX/IQEX mode icon in slot 6 (PLATE_IMEX_MODE_ID): normal / copy / mirror / custom
+             std::lock_guard<std::mutex> il(m_imex_mutex);
+-            if (i < m_imex.size() && !m_imex[i].choices.empty()) {
++            if (i < m_imex.size() && !m_imex[i].choices.empty() && !below) {
+                 std::string name = "plate_imex_" + m_imex_kind[i] + "_mode";
+                 if (m_pressed_icon == std::make_pair(int(i), 6)) name += "_hover";
+                 if (dark) name += "_dark";
+@@ -956,8 +960,9 @@
+                 }
+             }
+         }
+-        glDepthMask(GL_TRUE);
+-        const ColorRGBA &lc = active ? line_sel : faded_line;
++        glDepthMask(below ? GL_FALSE : GL_TRUE);   // from below the lines stay behind the objects
++        const ColorRGBA line_below = dark ? ColorRGBA(0.8f, 0.8f, 0.8f, 0.4f) : ColorRGBA(0.4f, 0.4f, 0.4f, 0.4f);   // LINE_BOTTOM_COLOR, darker on a light background
++        const ColorRGBA &lc = below ? line_below : active ? line_sel : faded_line;
+         if (m_show_gridlines) {   // GUI_App::show_plate_gridlines
+             draw_flat(lines(thin), GL_LINES, vp, lc, 1.f);
+             draw_flat(lines(bold), GL_LINES, vp, lc, 2.f);
+@@ -965,7 +970,8 @@
+         std::vector<float> edge;
+         for (auto &a : shape) edge.insert(edge.end(), {float(a.x() + o.x()), float(a.y() + o.y()), -0.01f});
+         draw_flat(edge, GL_LINE_LOOP, vp, active && !m_preview && origins.size() > 1 ? ColorRGBA(0.18f, 0.68f, 0.42f, 1.f) : lc, active ? 4.f : 2.f);
+-        if (exclude.size() >= 3) {
++        glDepthMask(GL_TRUE);
++        if (exclude.size() >= 3 && !below) {
+             std::vector<float> ex;
+             Vec2d ec(0, 0);
+             for (auto &a : exclude) ec += a;
+@@ -1065,7 +1071,7 @@
+                                 glBindVertexArray(0);
+                             });
+     }
+-    rv.draw_plate_shadow(m_plate_mask, view, proj);
++    if (view(2, 2) >= 0.f) rv.draw_plate_shadow(m_plate_mask, view, proj);   // no plate from below, nothing to fall on
+ }
+ 
+ // GCodeViewer::render_scene after the toolpaths: the tool marker (SequentialView::Marker::render), on an IDEX/IQEX
+@@ -1647,8 +1653,8 @@
+     Camera cam = camera();
+     Vec3d o, d;
+     cam.ray(px, py, o, d);
+-    // the plate icons (PartPlate picking) lie on the bed plane
+-    if (std::abs(d.z()) > 1e-9) {
++    // the plate icons (PartPlate picking) lie on the bed plane, they are only there from above
++    if (d.z() < -1e-9 && cam.view()(2, 2) >= 0.) {
+         double t = (-0.01 - o.z()) / d.z();
+         if (t > 0) {
+             Vec3d g = o + t * d;
