@@ -68,7 +68,7 @@ public enum EngineEvent: Sendable {
     case progress(percent: Int, text: String)
     case sliceStarted(plate: Int)
     case sliceProgress(plate: Int, percent: Int, text: String)
-    case sliceWarning(plate: Int, text: String, level: Int?)
+    case sliceWarning(plate: Int, text: String, needsSupport: Bool)
     case sliceDone(SliceResult)
     case sliceEmpty(plate: Int, text: String)
     case sliceError(plate: Int, text: String)
@@ -83,7 +83,8 @@ public enum EngineEvent: Sendable {
         struct Slice: Decodable {
             let plate: Int
             let state: String
-            let percent, level: Int?
+            let percent: Int?
+            let needsSupport: Bool?
             let text: String?
         }
         let decoder = engineDecoder()
@@ -104,7 +105,7 @@ public enum EngineEvent: Sendable {
             case "progress":
                 guard let percent = s.percent else { throw EngineError.invalidResponse }
                 self = .sliceProgress(plate: s.plate, percent: percent, text: s.text ?? "")
-            case "warning": self = .sliceWarning(plate: s.plate, text: s.text ?? "", level: s.level)
+            case "warning": self = .sliceWarning(plate: s.plate, text: s.text ?? "", needsSupport: s.needsSupport ?? false)
             case "done": self = .sliceDone(try decoder.decode(SliceResult.self, from: data))
             case "empty": self = .sliceEmpty(plate: s.plate, text: s.text ?? "")
             case "error": self = .sliceError(plate: s.plate, text: s.text ?? "")

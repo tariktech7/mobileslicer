@@ -230,12 +230,13 @@ final class SliceTracker: @unchecked Sendable {
     var lastResult: SliceResult?
     var canceled = false
     var errors: [String] = []
+    var warnings: [(text: String, needsSupport: Bool)] = []
     var asksSeen: [String] = []
     var answer: ((EngineQuestion) -> [String: JSONValue]?)?
 
     func reset() {
         lock.lock()
-        events = 0; lastResult = nil; canceled = false; errors = []
+        events = 0; lastResult = nil; canceled = false; errors = []; warnings = []
         doneSem = DispatchSemaphore(value: 0)
         lock.unlock()
     }
@@ -249,6 +250,8 @@ final class SliceTracker: @unchecked Sendable {
             lastResult = res
         case .sliceError(_, let text):
             errors.append(text)
+        case .sliceWarning(_, let text, let needsSupport):
+            warnings.append((text, needsSupport))
         case .sliceFinished(let c):
             canceled = c
             doneSem.signal()

@@ -1,6 +1,12 @@
 import Foundation
 
 public enum FileNaming {
+    /// „Neues Projekt“, „Neues Projekt 2“ and so on, whatever is still free.
+    public static func unused(_ name: String, among taken: [String]) -> String {
+        guard taken.contains(name) else { return name }
+        return name + " \((2...).first { !taken.contains("\(name) \($0)") }!)"
+    }
+
     /// A name the user typed, usable on the phone, in a share sheet and on the printer's USB stick (FAT).
     /// Returns it without extension; an unusable name becomes `fallback`.
     public static func clean(_ text: String, fallback: String) -> String {

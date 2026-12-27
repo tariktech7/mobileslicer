@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.1.0",
+          "buildVersion": "17",
+          "date": "2026-12-27",
+          "localizedDescription": "Your work is now safe. The app saves every project by itself and shows it with a picture under Projects, so you can continue after iOS closed the app. You can start a new project at any time and rename projects. Slicer warnings are now shown, with a button to turn on supports. A file from another app no longer replaces your open project without asking. The preview starts in your real filament colors, and you can switch the view at the top left. On iPhone you can slice right from Settings.",
+          "size": 101267115,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.0/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.16",
           "buildVersion": "16",
           "date": "2026-12-27",

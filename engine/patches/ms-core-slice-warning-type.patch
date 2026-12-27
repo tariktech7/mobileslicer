@@ -1,0 +1,10 @@
+--- a/Slicer.cpp
++++ b/Slicer.cpp
+@@ -136,6 +136,7 @@
+                     if (s.flags & (PrintBase::SlicingStatus::UPDATE_PRINT_STEP_WARNINGS | PrintBase::SlicingStatus::UPDATE_PRINT_OBJECT_STEP_WARNINGS)) {
+                         e["state"] = "warning";
+                         e["level"] = int(s.warning_level);
++                        e["needs_support"] = s.message_type == PrintStateBase::SlicingNeedSupportOn;
+                     }
+                     Host::event("slice", e);
+                 });

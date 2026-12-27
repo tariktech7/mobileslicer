@@ -167,7 +167,17 @@ struct ToolpathControls: View {
                                         else { Text(mode.name) }
                                     }
                                 }
-                            } label: { buttonIcon("paintpalette", tr("Farbansicht")) }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "paintpalette")
+                                    Text(modes.first { $0.id == model.shownPreview?.viewType }?.name ?? tr("Farbansicht"))
+                                        .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                                }
+                                .padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 44).contentShape(Rectangle())
+                                .accessibilityElement(children: .combine).accessibilityLabel(tr("Farbansicht"))
+                                .accessibilityValue(modes.first { $0.id == model.shownPreview?.viewType }?.name ?? "")
+                            }
                             Button {
                                 if widthClass == .regular { showLegend = true }
                                 else { model.editor.panel = .legend }

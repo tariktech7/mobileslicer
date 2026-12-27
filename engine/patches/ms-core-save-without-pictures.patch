@@ -1,0 +1,30 @@
+--- a/ProjectIO.cpp
++++ b/ProjectIO.cpp
+@@ -213,7 +213,8 @@
+ }
+ 
+ // Plater::export_3mf
+-void export_3mf(const std::string &path, SaveStrategy strategy, int export_plate_idx)
++// MobileSlicer: iOS ends an app that draws in the background, so a save there goes without new pictures.
++void export_3mf(const std::string &path, SaveStrategy strategy, int export_plate_idx, bool pictures = true)
+ {
+     Core &core = Core::get();
+     Plater &p = Plater::get();
+@@ -222,7 +223,7 @@
+     DynamicPrintConfig cfg = bundle.full_config_secure();
+     // Plater::export_3mf: no thumbnails for a backup
+     PlateThumbs thumbs;
+-    if (strategy & SaveStrategy::Backup) {
++    if ((strategy & SaveStrategy::Backup) || !pictures) {
+         thumbs.lit.resize(p.plates.size()); thumbs.no_light.resize(p.plates.size());
+         thumbs.top.resize(p.plates.size()); thumbs.pick.resize(p.plates.size());
+     } else
+@@ -298,7 +299,7 @@
+     std::string path = str_arg(a, "path");
+     SaveStrategy strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
+     if (core.app_config->get_bool("export_sources_full_pathnames")) strategy = strategy | SaveStrategy::FullPathSources;
+-    export_3mf(path, strategy, -1);
++    export_3mf(path, strategy, -1, a.value("pictures", true));
+     Slic3r::remove_backup(p.model(), false);   // Plater::export_3mf: a saved project is not offered for restoring
+     add_to_recent_projects(path);
+     if (a.contains("name")) p.project_name = fs::path(a["name"].get<std::string>()).stem().string();

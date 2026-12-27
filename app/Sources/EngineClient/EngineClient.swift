@@ -140,19 +140,20 @@ public final class EngineClient: Sendable {
     public func undo() async throws -> Project { try await call("project.undo") }
     public func redo() async throws -> Project { try await call("project.redo") }
 
-    public func open(_ file: URL) async throws -> Project {
-        try await load([file], newProject: true, loadConfig: true)
+    /// `name` for a file that is called differently on disk.
+    public func open(_ file: URL, name: String? = nil) async throws -> Project {
+        try await load([file], newProject: true, loadConfig: true, name: name)
     }
 
     public func importModels(_ files: [URL], loadConfig: Bool = false) async throws -> Project {
         try await load(files, newProject: false, loadConfig: loadConfig)
     }
 
-    private func load(_ files: [URL], newProject: Bool, loadConfig: Bool) async throws -> Project {
+    private func load(_ files: [URL], newProject: Bool, loadConfig: Bool, name: String? = nil) async throws -> Project {
         guard !files.isEmpty, files.allSatisfy({ ModelFormat(file: $0) != nil }) else { throw EngineError.invalidFile }
         return try await call("project.load", [
             "paths": .array(files.map { .string($0.path) }),
-            "names": .array(files.map { .string($0.lastPathComponent) }),
+            "names": .array(files.map { .string(name ?? $0.lastPathComponent) }),
             "new_project": .bool(newProject), "load_config": .bool(loadConfig)
         ])
     }
@@ -160,6 +161,18 @@ public final class EngineClient: Sendable {
     public func save(to file: URL) async throws -> Project {
         guard ModelFormat(file: file) == .threeMF else { throw EngineError.invalidFile }
         return try await call("project.save", ["path": .string(file.path), "name": .string(file.lastPathComponent)])
+    }
+
+    /// Saves without renaming the open project. The core then counts it as saved and no longer asks before it opens another.
+    /// Without `pictures` nothing is drawn, which iOS does not allow in the background.
+    public func saveCopy(to file: URL, pictures: Bool = true) async throws {
+        guard ModelFormat(file: file) == .threeMF else { throw EngineError.invalidFile }
+        let _: Project = try await call("project.save", ["path": .string(file.path), "pictures": .bool(pictures)])
+    }
+
+    /// Writes the picture of the first plate. false when the 3MF has none.
+    public func writePicture(of project: URL, to file: URL) async throws -> Bool {
+        try await call("project.thumbnail", ["path": .string(project.path), "to": .string(file.path)])
     }
 
     public func select(_ items: [Selection], add: Bool = false) async throws -> Project {

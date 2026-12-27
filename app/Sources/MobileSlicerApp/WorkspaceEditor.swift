@@ -48,6 +48,10 @@ enum EditorSheet: String, Identifiable {
 
 @MainActor
 extension Workspace {
+    var shownHints: [SliceHint] {
+        hasToolpaths ? sliceHints.filter { $0.plate == project?.currentPlate } : []
+    }
+
     var hasToolpaths: Bool {
         guard !editor.changedSinceSlice, !slicing, let project else { return false }
         return project.onlyGcode || (project.plates.indices.contains(project.currentPlate) &&
@@ -55,6 +59,8 @@ extension Workspace {
     }
 
     func invalidateEditorPreview() {
+        projectEdited()
+        sliceHints = []
         lastSlice = nil
         editor.preview = nil
         editor.changedSinceSlice = true

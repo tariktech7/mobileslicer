@@ -71,6 +71,12 @@ final class Workspace {
     var chosenModel: String?
     var engine: EngineClient?
     let editor = EditorState()
+    let store = ProjectStore()
+    /// A calibration test. A 3MF does not hold its values, so it would print wrong after opening again and is not kept.
+    var calibrationDocument: UUID?
+    /// A file from another app that waits for the answer: into the open project or as one of its own?
+    var receivedFile: URL?
+    var sliceHints: [SliceHint] = []
 
     // Kern-Start, Slicing, Vorschau & Export (Auftrag 11)
     let dialogs = EngineDialogCenter()
@@ -160,13 +166,20 @@ final class Workspace {
         case .sliceStarted:
             slicing = true
             slicePercent = 0
+            sliceHints = []
             sliceStatus = tr("Slicen …")
         case .sliceProgress(_, let percent, let text):
             slicing = true
             slicePercent = percent
             sliceStatus = text
+        case .sliceWarning(let plate, let text, let needsSupport):
+            addHint(SliceHint(plate: plate, text: text, needsSupport: needsSupport))
         case .sliceDone(let result):
             lastSlice = result
+            for text in result.warnings ?? [] { addHint(SliceHint(plate: result.plate, text: text, needsSupport: false)) }
+            if result.conflict?.isEmpty == false {
+                addHint(SliceHint(plate: result.plate, text: tr("Zwei Objekte kommen sich beim Drucken in die Quere. Rücke sie auseinander."), needsSupport: false))
+            }
             editor.changedSinceSlice = changedWhileSlicing
             slicePercent = 100
             sliceStatus = tr("Fertig")
@@ -190,9 +203,14 @@ final class Workspace {
         case .other(let kind, let data) where kind == "preview_error":
             let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["text"] as? String
             problem = tr("Die Vorschau kann nicht gezeichnet werden: \(text ?? tr("unbekannter Fehler"))")
-        case .presets, .sliceWarning, .other:
+        case .presets, .other:
             break
         }
+    }
+
+    private func addHint(_ hint: SliceHint) {
+        guard !hint.text.isEmpty, !sliceHints.contains(where: { $0.plate == hint.plate && $0.text == hint.text }) else { return }
+        sliceHints.append(hint)
     }
 
     /// Files from the picker. In the editor they join the open project, otherwise the first one is opened.
@@ -249,7 +267,7 @@ final class Workspace {
     }
 
     @discardableResult
-    func open(_ url: URL) async -> Bool {
+    func open(_ url: URL, as saved: SavedProject? = nil) async -> Bool {
         guard ModelFormat(file: url) != nil else {
             problem = EngineError.invalidFile.errorDescription
             return false
@@ -262,29 +280,35 @@ final class Workspace {
         let previous = area
         area = .projects
         problem = nil
+        await saveNow()
+        let name = saved.map { $0.name + ".3mf" } ?? url.lastPathComponent
         do {
             let file = try await Self.localCopy(of: url)
             defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            let loaded = try await engine.open(file)
+            let loaded = try await engine.open(file, name: name)
             guard loaded.canceled != true else {
                 if project?.objects.isEmpty == false { area = previous }
-                if problem == nil { problem = tr("Das Öffnen von „\(url.lastPathComponent)“ wurde abgebrochen.") }
+                if problem == nil { problem = tr("Das Öffnen von „\(name)“ wurde abgebrochen.") }
                 return false
             }
-            fileName = url.lastPathComponent
-            syncDocumentID = UUID()
+            fileName = name
+            syncDocumentID = saved?.id ?? UUID()
             printerReview = nil
             project = loaded
             lastSlice = nil
+            sliceHints = []
             editor.preview = nil
             editor.changedSinceSlice = false
             settings.projectChanged()
             area = .edit
             renderToken &+= 1
-            await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
+            if saved == nil {
+                await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
+                projectEdited()
+            }
             return true
         } catch {
-            problem = tr("„\(url.lastPathComponent)“ konnte nicht geöffnet werden: \(error.localizedDescription)")
+            problem = tr("„\(name)“ konnte nicht geöffnet werden: \(error.localizedDescription)")
             return false
         }
     }
@@ -327,6 +351,8 @@ final class Workspace {
         slicing = true
         slicePercent = 0
         sliceStatus = tr("Slicen …")
+        // Slicing needs the most memory, this is where iOS is most likely to end the app.
+        await saveNow()
         do {
             let state = try await engine.slice(plate: project?.currentPlate ?? 0)
             if state != .started { slicing = false }
@@ -487,7 +513,9 @@ private struct WorkspaceView: View {
         .onChange(of: model.settings.contentRevision) { _, _ in Task { await model.settingsChanged() } }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { model.printerSync.setActive(true) }
-            if phase == .background { model.printerSync.setActive(false) }
+            // Still allowed to draw the picture here, no longer in the background.
+            if phase == .inactive, !model.slicing { Task { await model.saveNow() } }
+            if phase == .background { model.printerSync.setActive(false); model.saveForBackground() }
         }
         .onChange(of: model.printerSetupKey, initial: true) { _, _ in model.matchPrinterProfile() }
         .task(id: "\(model.engine != nil) \(scheme == .dark)") {
@@ -548,7 +576,16 @@ private struct WorkspaceView: View {
                 ShareSheet(items: [url])
             }
         }
-        .onOpenURL { url in Task { await model.open(url) } }
+        .onOpenURL { url in Task { await model.receive(url) } }
+        .confirmationDialog(tr("Datei öffnen"), isPresented: Binding(
+            get: { model.receivedFile != nil }, set: { if !$0 { model.receivedFile = nil } }
+        ), titleVisibility: .visible, presenting: model.receivedFile) { url in
+            Button(tr("Zum offenen Projekt hinzufügen")) { Task { await model.importAdditionalModels([url]) } }
+            Button(tr("Als eigenes Projekt öffnen")) { Task { await model.open(url) } }
+            Button(tr("Abbrechen"), role: .cancel) {}
+        } message: { url in
+            Text(tr("Was soll mit „\(url.lastPathComponent)“ passieren? Dein offenes Projekt bleibt gesichert."))
+        }
         // Last, so that the sheets above get the colour as well.
         .tint(colors.accent)
         .buttonBorderShape(.roundedRectangle(radius: 14))
@@ -569,6 +606,7 @@ private struct WorkspaceView: View {
                 Divider()
                 pinnedPlacement(ProcessSettingsView(store: model.settings, project: model.project)
                     .id(ObjectIdentifier(model.settings)))
+                if model.engine != nil, model.slicing || model.project?.objects.isEmpty == false { Divider(); actionBar }
             } else {
                 pinnedPlacement(content())
             }
@@ -692,7 +730,7 @@ private struct WorkspaceView: View {
         .accessibilityLabel(tr("App-Optionen"))
         .sheet(isPresented: $showAbout) { AboutView() }
         .alert(tr("Sprache geändert"), isPresented: $languageChanged) { Button("OK") {} } message: {
-            Text(tr("Schließe die App ganz und öffne sie neu, dann gilt die neue Sprache. Sichere vorher dein Projekt."))
+            Text(tr("Schließe die App ganz und öffne sie neu, dann gilt die neue Sprache. Dein Projekt wird automatisch gesichert."))
         }
     }
 
@@ -826,6 +864,8 @@ private struct WorkspaceView: View {
                 printerView
             } else if showsFullViewport {
                 editorSurface(tablet: tablet)
+            } else if model.area == .projects, !model.loading, !model.store.projects.isEmpty {
+                ProjectHomeView(model: model)
             } else {
                 ScrollView {
                     VStack(spacing: 14) {
@@ -858,13 +898,22 @@ private struct WorkspaceView: View {
                 Button { model.editor.panel = .calibration } label: {
                     Label(tr("Drucker kalibrieren"), systemImage: "slider.horizontal.3").frame(minHeight: 44)
                 }.disabled(!model.editingAvailable)
-                Button { model.editor.partImport = nil; model.choosing = true } label: {
-                    Label(tr("Importieren"), systemImage: "plus").font(.headline)
-                        .frame(maxWidth: 480, minHeight: 52)
-                        .foregroundStyle(colors.onAccent)
-                        .background(colors.accent, in: RoundedRectangle(cornerRadius: 14))
-                }
-                .keyboardShortcut("o").disabled(model.loading).padding(16)
+                HStack(spacing: 10) {
+                    Button { Task { await model.startNewProject() } } label: {
+                        Label(tr("Neues Projekt"), systemImage: "plus").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                            .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52)
+                            .foregroundStyle(colors.accent)
+                            .background(colors.soft, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .keyboardShortcut("n").disabled(!model.editingAvailable)
+                    Button { model.editor.partImport = nil; model.choosing = true } label: {
+                        Label(tr("Importieren"), systemImage: "square.and.arrow.down").font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                            .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52)
+                            .foregroundStyle(colors.onAccent)
+                            .background(colors.accent, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .keyboardShortcut("o").disabled(model.loading)
+                }.frame(maxWidth: 480).padding(16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -872,38 +921,41 @@ private struct WorkspaceView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 12) {
-            if model.slicing {
-                ProgressView(value: Double(model.slicePercent), total: 100)
-                Text("\(model.slicePercent) %").monospacedDigit().font(.subheadline)
-                Button(tr("Abbrechen")) { Task { await model.cancelSlice() } }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-            } else if model.checkingPrinter {
-                ProgressView()
-                Text(tr("Drucker wird geprüft …")).font(.subheadline)
-                Spacer(minLength: 0)
-            } else if model.hasToolpaths {
-                // Slicing again would give the same result. The button returns as soon as something changes.
-                if model.area == .edit {
-                    sideAction(tr("Vorschau")) { navigate(.preview) }
-                } else if model.canSend {
-                    sideAction("Export") { Task { await model.exportSliced3MF() } }
-                }
-                if model.canSend {
-                    mainAction(model.sendButtonTitle, model.sendButtonIcon) { Task { await model.startSending() } }
+        VStack(spacing: 0) {
+            if !model.shownHints.isEmpty { SliceHintCard(model: model) }
+            HStack(spacing: 12) {
+                if model.slicing {
+                    ProgressView(value: Double(model.slicePercent), total: 100)
+                    Text("\(model.slicePercent) %").monospacedDigit().font(.subheadline)
+                    Button(tr("Abbrechen")) { Task { await model.cancelSlice() } }
+                        .buttonStyle(.bordered)
+                        .frame(minHeight: 44)
+                } else if model.checkingPrinter {
+                    ProgressView()
+                    Text(tr("Drucker wird geprüft …")).font(.subheadline)
+                    Spacer(minLength: 0)
+                } else if model.hasToolpaths {
+                    // Slicing again would give the same result. The button returns as soon as something changes.
+                    if model.area != .preview {
+                        sideAction(tr("Vorschau")) { navigate(.preview) }
+                    } else if model.canSend {
+                        sideAction("Export") { Task { await model.exportSliced3MF() } }
+                    }
+                    if model.canSend {
+                        mainAction(model.sendButtonTitle, model.sendButtonIcon) { Task { await model.startSending() } }
+                    } else {
+                        mainAction(tr("G-Code exportieren"), "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
+                    }
                 } else {
-                    mainAction(tr("G-Code exportieren"), "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
+                    mainAction(tr("Slicen"), "scissors") { Task { await model.startSlice() } }
+                        .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
                 }
-            } else {
-                mainAction(tr("Slicen"), "scissors") { Task { await model.startSlice() } }
-                    .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
             }
+            .frame(maxWidth: 620, minHeight: 50)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 620, minHeight: 50)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
         .background(colors.surface)
     }
 

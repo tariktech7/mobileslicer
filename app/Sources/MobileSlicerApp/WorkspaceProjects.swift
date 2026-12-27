@@ -1,0 +1,161 @@
+#if os(iOS)
+import EngineClient
+import UIKit
+
+/// A hint of the slicer about the sliced plate.
+struct SliceHint: Equatable, Identifiable {
+    let plate: Int
+    let text: String
+    let needsSupport: Bool
+    var id: String { text }
+}
+
+/// Keeps every project by itself: a few seconds after a change, before slicing, before another file opens and when the
+/// app goes to the background.
+@Observable @MainActor
+final class ProjectStore {
+    private(set) var projects: [SavedProject] = []
+    fileprivate(set) var saving = false
+    fileprivate var unsaved = false
+    fileprivate var timer: Task<Void, Never>?
+    fileprivate var lastDuration = Duration.zero
+    fileprivate var reported = false
+    let library: ProjectLibrary?
+
+    init() {
+        library = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
+            .map { ProjectLibrary(folder: $0.appendingPathComponent("MobileSlicer/Projects", isDirectory: true)) }
+        refresh()
+    }
+
+    func refresh() { projects = library?.projects() ?? [] }
+}
+
+@MainActor
+extension Workspace {
+    /// Call after every change of the project or its settings.
+    func projectEdited() {
+        store.unsaved = true
+        store.timer?.cancel()
+        // Large projects take longer to write, so they are written less often.
+        let pause = max(.seconds(3), store.lastDuration * 8)
+        store.timer = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled, let self else { return }
+                // Not while something else is running. An open tool can still be taken back.
+                if self.slicing || self.loading || self.editor.busy || self.writingPrinterSettings || self.editor.transform != nil { continue }
+                // Its own task, because the next change cancels this one.
+                Task { await self.saveNow() }
+                return
+            }
+        }
+    }
+
+    /// Writes the open project if it has changes. Waits for a running save.
+    func saveNow() async {
+        while store.saving { try? await Task.sleep(for: .milliseconds(50)) }
+        guard store.unsaved, calibrationDocument != syncDocumentID, let engine, let library = store.library,
+              let project, !project.onlyGcode, !project.objects.isEmpty else { return }
+        store.timer?.cancel()
+        store.saving = true
+        store.unsaved = false
+        let saved = SavedProject(id: syncDocumentID, name: suggestedFileName, printer: profileModel, plates: project.plates.count)
+        let clock = ContinuousClock(), start = clock.now
+        defer {
+            store.lastDuration = clock.now - start
+            store.saving = false
+        }
+        do {
+            try await library.store(saved) { file, picture in
+                let pictures = UIApplication.shared.applicationState != .background
+                try await engine.saveCopy(to: file, pictures: pictures)
+                if pictures { _ = try? await engine.writePicture(of: file, to: picture) }
+            }
+            store.reported = false
+            store.refresh()
+        } catch {
+            store.unsaved = true
+            if !store.reported { problem = tr("Das Projekt konnte nicht automatisch gesichert werden: \(error.localizedDescription)") }
+            store.reported = true
+        }
+    }
+
+    /// iOS may end the app any time after it left the screen.
+    func saveForBackground() {
+        guard store.unsaved, !slicing else { return }
+        var id = UIBackgroundTaskIdentifier.invalid
+        let end = { if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
+        id = UIApplication.shared.beginBackgroundTask(withName: "Projekt sichern") { end() }
+        Task { await saveNow(); end() }
+    }
+
+    func resume(_ saved: SavedProject) async {
+        if saved.id == syncDocumentID, project?.objects.isEmpty == false { area = .edit; return }
+        guard let library = store.library else { return }
+        await open(library.file(saved.id), as: saved)
+    }
+
+    /// An empty plate. The project before it is saved first and stays in the list.
+    func startNewProject() async {
+        guard await readyForFile(), let engine else { return }
+        loading = true
+        defer { loading = false }
+        editor.transform = nil
+        await closeEditorGizmo()
+        await saveNow()
+        // Only when saving failed Orca has to ask.
+        let mustAsk = store.unsaved && project?.objects.isEmpty == false && calibrationDocument != syncDocumentID
+        do {
+            let empty = try await (mustAsk ? engine.newProject() : engine.discardProject())
+            guard empty.canceled != true else { return }
+            fileName = nil
+            syncDocumentID = UUID()
+            chosenFileName = (syncDocumentID, FileNaming.unused(tr("Neues Projekt"), among: store.projects.map(\.name)))
+            store.unsaved = false
+            printerReview = nil
+            project = empty
+            lastSlice = nil
+            sliceHints = []
+            editor.preview = nil
+            editor.changedSinceSlice = false
+            settings.projectChanged()
+            area = .edit
+            renderToken &+= 1
+        } catch { problem = error.localizedDescription }
+    }
+
+    func rename(_ saved: SavedProject, to text: String) async {
+        let name = FileNaming.clean(text, fallback: saved.name)
+        while store.saving { try? await Task.sleep(for: .milliseconds(50)) }
+        if saved.id == syncDocumentID { chosenFileName = (saved.id, name) }
+        do { try store.library?.setName(of: saved.id, to: name) } catch { problem = error.localizedDescription }
+        store.refresh()
+    }
+
+    func delete(_ saved: SavedProject) {
+        do { try store.library?.delete(saved.id) } catch { problem = error.localizedDescription }
+        store.refresh()
+    }
+
+    /// A file from another app. It must never push the open project aside without asking.
+    func receive(_ url: URL) async {
+        guard ModelFormat(file: url) != nil, await readyForFile(), project?.objects.isEmpty == false,
+              project?.onlyGcode != true else { await open(url); return }
+        editor.panel = nil
+        await dialogs.untilNoSheet()
+        receivedFile = url
+    }
+
+    /// Turns supports on and slices again.
+    func addSupports() async {
+        guard editingAvailable, let engine else { return }
+        do {
+            _ = try await engine.set(.process, key: "enable_support", value: .scalar("1"))
+        } catch { problem = error.localizedDescription; return }
+        settings.projectChanged()
+        await settingsChanged()
+        await startSlice()
+    }
+}
+#endif

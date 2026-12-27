@@ -91,3 +91,52 @@
         guard try await !engine.open(file).objects.isEmpty else { fail("Gesichertes Projekt ist leer") }
         try? FileManager.default.removeItem(at: file)
         step("OK    Vorher sichern, \(size) Bytes, wieder geöffnet")
+
+        // The app keeps projects by itself: nothing may get lost, be renamed or ask questions.
+        tracker.asksSeen = []
+        let library = ProjectLibrary(folder: FileManager.default.temporaryDirectory.appendingPathComponent("projekte-\(UUID().uuidString)"))
+        // A wide plate on a thin post, so that the slicer has something to warn about.
+        func box(_ x: ClosedRange<Double>, _ y: ClosedRange<Double>, _ z: ClosedRange<Double>) -> String {
+            let c = [x.lowerBound, x.upperBound], d = [y.lowerBound, y.upperBound], e = [z.lowerBound, z.upperBound]
+            func v(_ i: Int) -> String { "vertex \(c[i & 1]) \(d[i >> 1 & 1]) \(e[i >> 2])" }
+            return [[0,2,1],[1,2,3],[4,5,6],[5,7,6],[0,1,4],[1,5,4],[2,6,3],[3,6,7],[0,4,2],[2,4,6],[1,3,5],[3,7,5]]
+                .map { "facet normal 0 0 0\nouter loop\n" + $0.map(v).joined(separator: "\n") + "\nendloop\nendfacet\n" }.joined()
+        }
+        let table = FileManager.default.temporaryDirectory.appendingPathComponent("tisch.stl")
+        try ("solid t\n" + box(0...50, 0...50, 20...24) + box(20...30, 20...30, 0...20) + "endsolid t\n").write(to: table, atomically: true, encoding: .utf8)
+        _ = try await engine.open(table)
+        _ = try await engine.duplicateSelection()
+        try await change("4")
+        let before = try await engine.project()
+        let entry = SavedProject(id: UUID(), name: "Mein Tisch", printer: nil, plates: before.plates.count)
+        try await library.store(entry) { file, picture in
+            try await engine.saveCopy(to: file)
+            guard try await engine.writePicture(of: file, to: picture) else { fail("Kein Bild im Projekt") }
+        }
+        guard try Data(contentsOf: library.picture(entry.id)).prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) else { fail("Bild ist kein PNG") }
+        guard try await engine.project().project == before.project else { fail("Sichern benennt das Projekt um") }
+        try await library.store(entry) { file, _ in try await engine.saveCopy(to: file, pictures: false) }
+        _ = try await engine.open(stlURL)
+        guard try await engine.project().objects.count == 1 else { fail("Anderes Projekt nicht geöffnet") }
+        // The app saves every project before it opens the next one.
+        try await engine.saveCopy(to: table.deletingLastPathComponent().appendingPathComponent("anderes.3mf"))
+        let back = try await engine.open(library.file(entry.id), name: "Mein Tisch.3mf")
+        guard back.objects.count == before.objects.count, back.objects.map(\.name) == before.objects.map(\.name), back.project == "Mein Tisch",
+              "\(String(describing: try await engine.settings(.process).values["wall_loops"]))".contains("4") else { fail("Zurückgeholt: \(tracker.asksSeen) \(String(describing: back.canceled)) \(back.project) \(back.objects.map(\.name))") }
+        guard tracker.asksSeen.isEmpty else { fail("Fragt beim Wechseln: \(tracker.asksSeen)") }
+        step("OK    Automatisch gesichert, gewechselt und mit Einstellungen zurückgeholt, ohne Rückfrage")
+
+        // The hint about overhangs has to come with the answer whether supports help, and must be gone with supports.
+        func hints(support: String) async throws -> [Bool] {
+            _ = try await engine.set(.process, key: "enable_support", value: .scalar(support))
+            tracker.reset()
+            guard try await engine.slice(plate: 0) == .started, tracker.doneSem.wait(timeout: .now() + 50) == .success,
+                  tracker.errors.isEmpty else { fail("Tisch slicen: \(tracker.errors)") }
+            step("       Stützen \(support): \(tracker.warnings) \(tracker.lastResult?.warnings ?? [])")
+            return tracker.warnings.filter { !$0.text.isEmpty }.map(\.needsSupport)
+        }
+        guard try await hints(support: "0").contains(true) else { fail("Kein Hinweis auf Stützen") }
+        guard try await !hints(support: "1").contains(true) else { fail("Hinweis trotz Stützen") }
+        step("OK    Hinweis auf fehlende Stützen, mit Stützen verschwindet er")
+        try? library.delete(entry.id)
+        try? FileManager.default.removeItem(at: table)

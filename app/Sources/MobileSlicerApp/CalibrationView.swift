@@ -35,6 +35,11 @@ extension Workspace {
     /// Orca creates a new project for the test. True when it accepted the values.
     func runCalibration(_ kind: CalibrationKind, values: [String: JSONValue]) async -> Bool {
         var accepted = false
+        guard editingAvailable else { return false }
+        await saveNow()
+        // From here on the core holds another project, it must not overwrite the saved one.
+        syncDocumentID = UUID()
+        calibrationDocument = syncDocumentID
         let done = await editProject { engine in
             let result = try await engine.runCalibration(kind, values: values)
             accepted = result.accepted && !result.project.objects.isEmpty
@@ -118,7 +123,7 @@ private struct CalibrationFormView: View {
             Button(tr("Ersetzen"), role: .destructive) { create() }
                 .disabled(!model.editingAvailable || updating)
         } message: {
-            Text(tr("Nicht gesicherte Änderungen am offenen Projekt gehen verloren. Sichern kannst du es unter Mehr."))
+            Text(tr("Dein offenes Projekt bleibt gesichert, du findest es unter Projekte. Die Kalibrierung selbst wird nicht gesichert."))
         }
     }
 

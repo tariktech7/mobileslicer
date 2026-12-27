@@ -175,6 +175,18 @@
             _ = try await engine.undo()
             guard plain < 20, marked > 400, part > 400, orange > 400 else { fail("Auswahl ist nicht sichtbar") }
         }
+        let ownModel = ProcessInfo.processInfo.environment["MS_FILES"] == nil
+        if ownModel {
+            // Two objects in two colours, the way a multicolour print looks.
+            _ = try await engine.select([Selection(object: 0)])
+            _ = try await engine.duplicateSelection()
+            let presets = try await engine.addFilament()
+            _ = try await engine.setFilamentColor("#0060FF", slot: 0)
+            _ = try await engine.setFilamentColor("#00C040", slot: presets.filaments.count - 1)
+            let count = try await engine.project().objects.count
+            _ = try await engine.assignFilament(presets.filaments.count, to: Selection(object: count - 1, instance: 0))
+            _ = try await engine.arrange(plate: 0)
+        }
         _ = try await engine.select([])
         tracker.reset()
         _ = try await engine.slice(plate: 0)
@@ -199,6 +211,22 @@
         usleep(300_000)
         let sliced = timed("2-vorschau")
         step("Bildpunkte bewegt gegen Ruhe: \(differing(moving, sliced))")
+        if ownModel {
+            // The preview starts in the filament colours, the line types are one choice away and stay chosen.
+            func count(_ px: [UInt8], _ match: (Int, Int, Int) -> Bool) -> Int {
+                stride(from: 0, to: px.count, by: 4).filter { match(Int(px[$0]), Int(px[$0 + 1]), Int(px[$0 + 2])) }.count
+            }
+            func blue(_ r: Int, _ g: Int, _ b: Int) -> Bool { b > 100 && b > r + 60 && b > g + 40 }
+            func green(_ r: Int, _ g: Int, _ b: Int) -> Bool { g > 90 && g > r + 60 && g > b + 40 }
+            func orange(_ r: Int, _ g: Int, _ b: Int) -> Bool { r > 140 && r > g + 50 && g > b + 15 }
+            "{\"view_type\":1}".withCString { orca_preview_set($0) }
+            _ = orca_gl_draw(); usleep(300_000)
+            let lines = gl.shot("2-linientyp")
+            step("Filamentfarben: blau \(count(sliced, blue)), grün \(count(sliced, green)), orange \(count(sliced, orange)); Linientyp: blau \(count(lines, blue)), orange \(count(lines, orange))")
+            guard count(sliced, blue) > 500, count(sliced, green) > 500, count(sliced, orange) < 200, count(lines, orange) > 500 else { fail("Farben der Vorschau") }
+            "{\"view_type\":2}".withCString { orca_preview_set($0) }
+            _ = orca_gl_draw(); usleep(300_000)
+        }
         // A dragged layer slider: many positions between two frames
         let began = Date()
         for frame in 1...10 {

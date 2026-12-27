@@ -1,0 +1,26 @@
+--- a/Home.cpp
++++ b/Home.cpp
+@@ -1,6 +1,7 @@
+ // The Home page (WebViewPanel with resources/web/homepage): GUI_App::handle_web_request for its commands and
+ // MainFrame's recent projects list (add_to_recent_projects / get_recent_projects / remove_recent_project).
+ #include <ctime>
++#include <fstream>
+ #include <boost/beast/core/detail/base64.hpp>
+ #include <boost/filesystem.hpp>
+ 
+@@ -143,6 +144,15 @@
+         return {{"url", url}, {"script", "window.ORCA_UI_STRINGS = " + home_page_strings().dump(-1, ' ', false, json::error_handler_t::ignore) + ";"}};
+     }},
+     {"home.message", home_message},
++    // MobileSlicer: the picture inside a 3MF as a PNG file, for the app's own project list
++    {"project.thumbnail", [](const json &a) -> json {
++        const std::string png = bbs_3mf_get_thumbnail(str_arg(a, "path").c_str());
++        if (png.empty()) return false;
++        std::ofstream out(str_arg(a, "to"), std::ios::binary);
++        out.write(png.data(), png.size());
++        out.close();
++        return bool(out);
++    }},
+     {"home.recent", [](const json &) -> json { return recent_list(); }},
+ });
+ 

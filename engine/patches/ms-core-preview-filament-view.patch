@@ -1,0 +1,28 @@
+--- a/Preview.cpp
++++ b/Preview.cpp
+@@ -32,6 +32,8 @@
+ static Clock::time_point s_touched{}, s_info_sent{};
+ static bool s_info_due = false;
+ void preview_touch() { s_touched = Clock::now(); }
++// MobileSlicer: starts with the filament colours, afterwards the last chosen view stays, also for a new viewer.
++static libvgcode::EViewType s_view_type = libvgcode::EViewType::ColorPrint;
+ bool preview_moving() { return Clock::now() - s_touched < std::chrono::milliseconds(250); }
+ 
+ Preview &Preview::get()
+@@ -115,6 +117,7 @@
+     libvgcode::GCodeInputData data = libvgcode::convert(ps->result, tool_colors, {}, *m_viewer);
+     m_viewer->reset_default_extrusion_roles_colors();
+     m_viewer->load(std::move(data));
++    m_viewer->set_view_type(s_view_type);
+     m_show_marker = false;
+     m_z_offset = ps->result.z_offset;
+     m_loaded_id = ps->result_id;
+@@ -868,7 +871,7 @@
+         size_t lo = std::clamp(a["view_range"][0].get<size_t>(), en[0], en[1]), hi = std::clamp(a["view_range"][1].get<size_t>(), en[0], en[1]);
+         m_viewer->set_view_visible_range(lo, std::max(lo, hi));
+     }
+-    if (a.contains("view_type")) m_viewer->set_view_type(libvgcode::EViewType(a["view_type"].get<int>()));
++    if (a.contains("view_type")) m_viewer->set_view_type(s_view_type = libvgcode::EViewType(a["view_type"].get<int>()));
+     if (a.contains("toggle_role")) m_viewer->toggle_extrusion_role_visibility(libvgcode::EGCodeExtrusionRole(a["toggle_role"].get<int>()));
+     if (a.contains("toggle_option")) m_viewer->toggle_option_visibility(libvgcode::EOptionType(a["toggle_option"].get<int>()));
+     if (a.contains("top_layer_only") && a["top_layer_only"].get<bool>() != m_viewer->is_top_layer_only_view_range())
