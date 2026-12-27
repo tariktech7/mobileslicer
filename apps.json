@@ -19,7 +19,7 @@
           "version": "1.0.12",
           "buildVersion": "12",
           "date": "2026-12-27",
-          "localizedDescription": "local check",
+          "localizedDescription": "Print directly on Klipper and OctoPrint printers: add the printer, tap Print and confirm. Pause and cancel are in the Printer tab. New camera view in the Printer tab, off by default. On Bambu Lab printers, turn on LAN Only Liveview at the printer first. Both are new and only tested against simulated printers, so please stay next to your printer.",
           "size": 100458957,
           "minOSVersion": "17.0",
           "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.12/MobileSlicer.ipa"
