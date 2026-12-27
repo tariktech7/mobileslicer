@@ -1,0 +1,68 @@
+--- a/Viewport.cpp
++++ b/Viewport.cpp
+@@ -1274,6 +1274,65 @@
+             glBindTexture(GL_TEXTURE_2D, 0);
+         }
+     glDisable(GL_CULL_FACE);
++    // MobileSlicer: a thick outline around the selection. Orca only brightens it, which nobody sees on white filament.
++    const std::string tool = Gizmos::get().active();
++    const bool handles = tool.empty() || tool == "move" || tool == "rotate" || tool == "scale";
++    if (!m_preview && !Painter::get().active() && LayersEditing::get().object() < 0 && handles) {
++        const float blue[3] = {0.f, 0.48f, 1.f}, orange[3] = {1.f, 0.5f, 0.f};
++        std::vector<std::pair<const GpuMesh *, Eigen::Matrix4f>> marked;
++        size_t vertices = 0;
++        bool   bluish   = false;
++        const Eigen::Matrix4f vp = proj * view;
++        for (const RenderVolume &r : vols) {
++            if (!r.selected || r.wipe_tower || Simplify::get().hides(r.obj, r.inst, r.vol)) continue;
++            upload_mesh(r.mesh);
++            auto it = g_meshes.find(r.mesh.get());
++            if (it == g_meshes.end()) continue;
++            marked.emplace_back(&it->second, vp * drawn_matrix(r, revision, gizmo).matrix().cast<float>());
++            vertices += it->second.count;
++            bluish |= r.color[2] > 0.5f && r.color[2] > r.color[0] + 0.25f && r.color[2] > r.color[1] + 0.1f;   // blue on blue would vanish
++        }
++        if (!marked.empty()) {
++            glUseProgram(g_flat);
++            const GLint   u_mvp = glGetUniformLocation(g_flat, "mvp");
++            const float  *c     = bluish ? orange : blue;
++            glUniform4f(glGetUniformLocation(g_flat, "uniform_color"), c[0], c[1], c[2], 1.f);
++            auto draw = [&](float px, float py) {
++                Eigen::Matrix4f shift = Eigen::Matrix4f::Identity();
++                shift(0, 3) = 2.f * px / float(std::max(1, cam.width));
++                shift(1, 3) = 2.f * py / float(std::max(1, cam.height));
++                for (const auto &[mesh, matrix] : marked) {
++                    const Eigen::Matrix4f mvp = shift * matrix;
++                    glUniformMatrix4fv(u_mvp, 1, GL_FALSE, mvp.data());
++                    glBindVertexArray(mesh->vao);
++                    glDrawArrays(GL_TRIANGLES, 0, mesh->count);
++                }
++            };
++            // the selection itself goes into the stencil only, then it is drawn moved to every side where the stencil is clear
++            glDisable(GL_DEPTH_TEST);
++            glEnable(GL_STENCIL_TEST);
++            glStencilMask(0xFF);
++            glClearStencil(0);
++            glClear(GL_STENCIL_BUFFER_BIT);
++            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++            glStencilFunc(GL_ALWAYS, 1, 0xFF);
++            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
++            draw(0.f, 0.f);
++            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++            glStencilMask(0x00);
++            glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
++            const float width = 2.5f * std::max(1.f, Gizmos::get().ui_scale());
++            const int   sides = vertices > 1500000 ? 4 : 8;   // very large models stay fluid
++            for (int k = 0; k < sides; ++k) {
++                const float angle = float(2. * M_PI) * (float(k) + 0.5f) / float(sides);
++                draw(width * std::cos(angle), width * std::sin(angle));
++            }
++            glStencilMask(0xFF);
++            glDisable(GL_STENCIL_TEST);
++            glEnable(GL_DEPTH_TEST);
++            glBindVertexArray(0);
++        }
++    }
+     Simplify::get().render(view, proj);
+     render_mesh_boolean(view, proj);
+     BrimEarsGizmo::get().render(view, proj);

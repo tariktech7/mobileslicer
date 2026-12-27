@@ -52,6 +52,130 @@
             _ = try await engine.addPlate(); _ = try await engine.addPlate(); _ = try await engine.selectPlate(0)
         }
         gl.renew(); orca_vp_preview(false, 0); orca_vp_zoom_to("bed"); _ = gl.shot("1-bearbeiten")
+        // The selection must be visible: outline in blue, on blue filament in orange.
+        func outline(_ px: [UInt8], blue: Bool) -> Int {
+            var n = 0
+            for i in stride(from: 0, to: px.count, by: 4) {
+                let low = blue ? px[i] : px[i + 2], high = blue ? px[i + 2] : px[i], green = px[i + 1]
+                if low < 20, high > 240, green > 109, green < 141 { n += 1 }
+            }
+            return n
+        }
+        orca_vp_ui_scale(2)
+        _ = try await engine.select([]); orca_vp_zoom_to("all")
+        let plain = outline(gl.shot("5-nicht-gewaehlt"), blue: true)
+        _ = try await engine.select([Selection(object: 0)])
+        let marked = outline(gl.shot("6-gewaehlt"), blue: true)
+        if ProcessInfo.processInfo.environment["MS_FILES"] == nil {
+            _ = try await engine.addShape(.cylinder, as: .negative, to: Selection(object: 0, instance: 0))
+            orca_vp_zoom_to("all")
+            let part = outline(gl.shot("7-negativteil"), blue: true)
+            _ = try await engine.undo()
+            _ = try await engine.setFilamentColor("#0060FF", slot: 0)
+            _ = try await engine.select([Selection(object: 0)])
+            let orange = outline(gl.shot("8-blaues-filament"), blue: false)
+            step("Bildpunkte Umriss: ohne \(plain), Objekt \(marked), Negativteil \(part), blaues Filament \(orange)")
+            // Drag like a finger does and write the result into the project.
+            func drag(from: (Double, Double), by: (Double, Double)) async throws -> Bool {
+                guard orca_vp_drag_start(from.0, from.1) else { return false }
+                for part in 1...4 { orca_vp_drag_move(from.0 + by.0 * Double(part) / 4, from.1 + by.1 * Double(part) / 4) }
+                guard let text = orca_vp_drag_end() else { return false }
+                defer { orca_string_free(text) }
+                return try await engine.commitDrag(String(cString: text)) != nil
+            }
+            /// The middle of a handle, found by its colour. glReadPixels starts at the bottom.
+            func handle(_ px: [UInt8], _ match: (Int, Int, Int) -> Bool) -> (Double, Double)? {
+                var x = 0, y = 0, n = 0
+                for i in stride(from: 0, to: px.count, by: 4) where match(Int(px[i]), Int(px[i + 1]), Int(px[i + 2])) {
+                    x += i / 4 % 900; y += 899 - i / 4 / 900; n += 1
+                }
+                return n > 60 ? (Double(x) / Double(n), Double(y) / Double(n)) : nil
+            }
+            let cube = Selection(object: 0, instance: 0)
+            orca_vp_view("iso"); orca_vp_zoom_to("bed")
+            _ = gl.shot("9-platte")
+            let before = try await engine.absoluteTransform(cube)
+            var middle: (Double, Double)?
+            search: for y in stride(from: 40.0, to: 860, by: 6) {
+                for x in stride(from: 40.0, to: 860, by: 6) where orca_vp_drag_start(x, y) {
+                    if let text = orca_vp_drag_end() { orca_string_free(text) }
+                    middle = (x, y); break search
+                }
+            }
+            guard let middle, try await drag(from: middle, by: (60, 0)) else { fail("Objekt lässt sich nicht ziehen") }
+            let after = try await engine.absoluteTransform(cube)
+            step("Mit dem Finger verschoben: \(before.offset) -> \(after.offset)")
+            guard after.offset[0] > before.offset[0] + 5 else { fail("Verschieben kommt nicht im Projekt an") }
+
+            _ = try await engine.undo(); _ = try await engine.select([cube])
+            orca_vp_view("iso"); orca_vp_zoom_to("selection"); orca_vp_zoom(0.45, 450, 450)
+            try await engine.setGizmo(.scale)
+            var picture = gl.shot("10-skalieren")
+            // Z is the topmost arrow, blue. The cubes for all axes are cyan.
+            func blue(_ r: Int, _ g: Int, _ b: Int) -> Bool { b > 110 && r < 90 && g < 125 && b > g + 60 }
+            guard let z = handle(picture, blue) else { fail("Z-Pfeil fehlt") }
+            let small = try await engine.absoluteTransform(cube)
+            step("Griff Z bei \(z)")
+            guard try await drag(from: z, by: (0, -80)) else { fail("Z-Pfeil lässt sich nicht ziehen") }
+            let tall = try await engine.absoluteTransform(cube)
+            step("Z gezogen: \(small.size) -> \(tall.size)")
+            guard tall.size[2] > small.size[2] + 1, abs(tall.size[0] - small.size[0]) < 0.01, abs(tall.bboxMin[2]) < 0.01 else { fail("Z-Pfeil skaliert falsch") }
+            _ = try await engine.undo(); _ = try await engine.select([cube]); try await engine.setGizmo(.scale)
+            picture = gl.shot("11-skalieren-gleich")
+            var cyan: (Double, Double)?
+            for i in stride(from: 0, to: picture.count, by: 4) {
+                let r = Int(picture[i]), g = Int(picture[i + 1]), b = Int(picture[i + 2])
+                guard r < 40, g > 120, abs(g - b) < 12 else { continue }
+                cyan = (Double(i / 4 % 900), Double(899 - i / 4 / 900) - 6); break   // the lowest one, nearest to the viewer
+            }
+            guard let cyan, try await drag(from: cyan, by: (0, 60)) else { fail("Griff für alle Achsen fehlt") }
+            let even = try await engine.absoluteTransform(cube)
+            step("Gleichmäßig gezogen: \(even.size) bei \(cyan)")
+            let ratios: [Double] = (0..<3).map { even.size[$0] / small.size[$0] }
+            guard ratios[0] > 1.02, abs(ratios[1] - ratios[0]) < 0.001, abs(ratios[2] - ratios[0]) < 0.001 else { fail("Nicht gleichmäßig") }
+            // Rings: seen from above only the Z ring is a circle. Turn along it and note where it holds.
+            _ = try await engine.undo(); _ = try await engine.select([cube])
+            orca_vp_view("top"); orca_vp_zoom_to("selection"); orca_vp_zoom(0.4, 450, 450)
+            try await engine.setGizmo(.rotate)
+            picture = gl.shot("12-drehen")
+            var left = 900, right = 0, top = 900, bottom = 0
+            for i in stride(from: 0, to: picture.count, by: 4) {
+                let r = Int(picture[i]), g = Int(picture[i + 1]), b = Int(picture[i + 2])
+                guard r < 90, b > 180, b > g + 60 else { continue }
+                let x = i / 4 % 900, y = 899 - i / 4 / 900
+                guard (200..<665).contains(x), (200..<700).contains(y) else { continue }   // not the view cube, not the handle
+                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
+            }
+            let radius = Double(bottom - top) / 2, cx = Double(left) + radius, cy = Double(top) + radius
+            step("Ring Z: Mitte \(cx) \(cy), Radius \(radius)")
+            // Outside of the ring, where the desktop does not snap at all.
+            func at(_ degrees: Double, _ r: Double) -> (Double, Double) { (cx + r * cos(degrees * .pi / 180), cy - r * sin(degrees * .pi / 180)) }
+            let start = at(200, radius)
+            guard radius > 60, orca_vp_drag_start(start.0, start.1) else { fail("Ring lässt sich nicht greifen") }
+            var seen: [Int: Double] = [:]
+            for turn in stride(from: 0, through: 94, by: 1) {
+                let p = at(200 + Double(turn), radius * 1.5)
+                orca_vp_drag_move(p.0, p.1)
+                var value = 0.0
+                guard orca_vp_drag_value(&value) == 6 else { fail("Kein Wert beim Drehen") }
+                seen[turn] = value
+            }
+            _ = gl.shot("13-drehen-90")
+            step("Drehen: 60 -> \(seen[60]!), 82 -> \(seen[82]!), 87 -> \(seen[87]!), 94 -> \(seen[94]!)")
+            guard abs(seen[60]! - 60) < 3, seen[82]! < 89.9, abs(seen[87]! - 90) < 1e-6, abs(seen[94]! - 90) < 1e-6 else { fail("Rastet nicht bei 90 Grad ein") }
+            guard let text = orca_vp_drag_end() else { fail("Drehen ohne Ergebnis") }
+            let turned = String(cString: text); orca_string_free(text)
+            guard try await engine.commitDrag(turned) != nil else { fail("Drehen kommt nicht im Projekt an") }
+            let quarter = try await engine.absoluteTransform(cube)
+            step("Gedreht: \(quarter.rotation), Größe \(quarter.size)")
+            guard abs(abs(quarter.rotation[2]) - 90) < 0.01 else { fail("Drehung falsch") }
+            try await engine.setGizmo(.move)
+            orca_vp_view("iso"); _ = gl.shot("14-verschieben")
+            try await engine.setGizmo(.none)
+            _ = try await engine.undo()
+            guard plain < 20, marked > 400, part > 400, orange > 400 else { fail("Auswahl ist nicht sichtbar") }
+        }
+        _ = try await engine.select([])
         tracker.reset()
         _ = try await engine.slice(plate: 0)
         _ = tracker.doneSem.wait(timeout: .now() + 45)

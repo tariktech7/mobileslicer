@@ -5,8 +5,40 @@ public enum TransformAxis: Int, CaseIterable, Hashable, Sendable {
     public var title: String { ["X", "Y", "Z"][rawValue] }
 }
 
+/// The running drag of a handle in the 3D view.
+public struct HandleDrag: Equatable, Sendable {
+    public let tool: TransformTool
+    /// nil: all axes at once.
+    public let axis: TransformAxis?
+    public let value: Double
+
+    public init?(code: Int, value: Double) {
+        guard code >= 0, code / 4 < 3 else { return nil }
+        tool = [.move, .rotate, .scale][code / 4]
+        axis = TransformAxis(rawValue: code % 4)
+        self.value = value
+    }
+
+    /// The quarter turn the ring holds at. nil in between.
+    public var quarter: Int? {
+        guard tool == .rotate else { return nil }
+        let turns = (value / 90).rounded()
+        return abs(value - turns * 90) < 1e-6 ? Int(turns) : nil
+    }
+
+    public func text(_ locale: Locale) -> String {
+        let name = axis.map { ["X", "Y", "Z"][$0.rawValue] } ?? "X Y Z"
+        let number = (value == 0 ? 0 : value).formatted(.number.locale(locale).precision(.fractionLength(tool == .scale ? 0 : 1)))
+        return switch tool { case .move: "\(name)  \(number) mm"; case .rotate: "\(name)  \(number)°"; case .scale: "\(name)  \(number) %" }
+    }
+}
+
 public enum TransformTool: String, Hashable, Sendable {
     case move, rotate, scale
+
+    public var gizmo: EditingGizmo {
+        switch self { case .move: .move; case .rotate: .rotate; case .scale: .scale }
+    }
 
     public func initial(_ t: Transform) -> [Double] {
         switch self {
@@ -98,6 +130,7 @@ public struct CutPlane: Decodable, Sendable {
 }
 
 public enum EditingGizmo: String, Sendable { 
+    case move = "Move", rotate = "Rotate", scale = "Scale"
     case none = "", lay = "Lay on face", cut = "Cut"
     case paintColor = "Color painting", paintSupport = "Support painting", paintSeam = "Seam painting"
     case paintFuzzy = "Fuzzy skin painting"
@@ -127,6 +160,23 @@ extension EngineClient {
             "obj": .integer(target.obj), "inst": .integer(max(0, target.inst)), "vol": .integer(target.vol),
             field: .array([values.x, values.y, values.z].map(JSONValue.number)), "drop": .bool(drop)
         ])
+    }
+
+    /// Writes a finished drag into the project. The 3D view only shows it until then. nil: nothing was moved.
+    public func commitDrag(_ json: String) async throws -> Project? {
+        switch try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) {
+        case .array(let delta) where delta.count == 3:
+            let zero = delta.allSatisfy { if case .integer(let v) = $0 { v == 0 } else if case .number(let v) = $0 { abs(v) < 1e-6 } else { false } }
+            return zero ? nil : try await call("selection.translate", ["delta": .array(delta)])
+        case .object(let drag):
+            if let plate = drag["wipe_tower"], let delta = drag["delta"] {
+                let _: JSONValue = try await call("wipe_tower.move", ["plate": plate, "delta": delta])
+                return try await project()
+            }
+            guard let matrix = drag["matrix"] else { return nil }
+            return try await call("selection.transform_world", ["matrix": matrix, "name": drag["name"] ?? .string("Gizmo-Move")])
+        default: return nil
+        }
     }
 
     public func setGizmo(_ gizmo: EditingGizmo) async throws {

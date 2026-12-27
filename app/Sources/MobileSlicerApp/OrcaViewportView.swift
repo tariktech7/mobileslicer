@@ -170,11 +170,13 @@ private final class OrcaRenderThread: @unchecked Sendable {
     }
 
     private var isDragging = false
+    private var lastDrag: HandleDrag?
 
     func beginOneFinger(x: Double, y: Double, allowDrag: Bool) {
         enqueue { [self] in
             if allowDrag {
                 isDragging = OrcaViewportBridge.dragStart(x: x, y: y)
+                lastDrag = nil
             } else {
                 isDragging = false
             }
@@ -186,6 +188,11 @@ private final class OrcaRenderThread: @unchecked Sendable {
         enqueue { [self] in
             if isDragging {
                 OrcaViewportBridge.dragMove(x: x, y: y)
+                let drag = OrcaViewportBridge.dragValue()
+                if drag != lastDrag {
+                    lastDrag = drag
+                    DispatchQueue.main.async { MainActor.assumeIsolated { DragReadout.shared.show(drag) } }
+                }
             } else {
                 OrcaViewportBridge.orbit(dx: dx, dy: dy)
             }
@@ -198,6 +205,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
             if isDragging {
                 let result = OrcaViewportBridge.dragEnd()
                 isDragging = false
+                DispatchQueue.main.async { MainActor.assumeIsolated { DragReadout.shared.show(nil) } }
                 if let onDragFinished {
                     DispatchQueue.main.async { onDragFinished(result) }
                 }
@@ -370,6 +378,36 @@ private final class OrcaRenderThread: @unchecked Sendable {
         glBindRenderbuffer(GLenum(GL_RENDERBUFFER), colorBuffer)
         context.presentRenderbuffer(Int(GL_RENDERBUFFER))
         return dirty
+    }
+}
+
+/// The value under the finger, and a tap in the hand at every quarter turn.
+@MainActor @Observable
+final class DragReadout {
+    static let shared = DragReadout()
+    private(set) var drag: HandleDrag?
+    @ObservationIgnored private let feedback = UIImpactFeedbackGenerator(style: .medium)
+
+    func show(_ new: HandleDrag?) {
+        let before = drag
+        drag = new
+        guard let new else { return }
+        guard let before else { feedback.prepare(); return }
+        if let quarter = new.quarter, quarter != before.quarter {
+            feedback.impactOccurred()
+            feedback.prepare()
+        }
+    }
+}
+
+struct DragReadoutLabel: View {
+    var body: some View {
+        if let drag = DragReadout.shared.drag {
+            Text(verbatim: drag.text(AppLanguage.current.locale)).font(.headline.monospacedDigit())
+                .padding(.horizontal, 16).frame(minHeight: 40)
+                .background(.regularMaterial, in: Capsule())
+                .allowsHitTesting(false)
+        }
     }
 }
 

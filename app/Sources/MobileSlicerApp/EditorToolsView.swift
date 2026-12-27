@@ -94,6 +94,8 @@ struct EditorInspector: View {
                 let name: String = switch draft.tool { case .move: tr("Bewegen"); case .rotate: tr("Drehen"); case .scale: tr("Skalieren") }
                 let unit: String = switch draft.tool { case .move: "mm"; case .rotate: "°"; case .scale: draft.millimetres ? "mm" : "%" }
                 Text(name).font(.headline)
+                Text(draft.tool == .scale ? tr("Zieh an den Pfeilen für eine Achse, an den Würfeln für alle zugleich.") : tr("Zieh an den farbigen Griffen oder gib Werte ein."))
+                    .font(.footnote).foregroundStyle(.secondary)
                 Picker(tr("Achse"), selection: Binding(get: { draft.axis }, set: { editor.transform?.axis = $0 })) {
                     ForEach(TransformAxis.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).frame(minHeight: 44)
@@ -125,7 +127,7 @@ struct EditorInspector: View {
                         .frame(minHeight: 44)
                 }
                 HStack {
-                    Button(tr("Abbrechen")) { fieldFocused = false; editor.transform = nil; editor.problem = nil }.buttonStyle(.bordered)
+                    Button(tr("Abbrechen")) { fieldFocused = false; Task { await model.cancelTransform() } }.buttonStyle(.bordered)
                     Spacer()
                     Button(tr("Fertig")) { fieldFocused = false; Task { await model.finishTransform() } }.prominentButton()
                 }.frame(minHeight: 44)

@@ -53,6 +53,8 @@ void orca_vp_zoom(double factor, double x, double y);
 char *orca_vp_pick(double x, double y);
 bool orca_vp_drag_start(double x, double y);
 void orca_vp_drag_move(double x, double y);
+/* Running drag of a handle: 0-2 move X/Y/Z (mm), 4-6 rotate (degrees), 8-11 scale X/Y/Z/all (%), -1 none. */
+int32_t orca_vp_drag_value(double *value);
 char *orca_vp_drag_end(void);
 bool orca_vp_layers_press(double x, double y);
 void orca_vp_layers_move(double x, double y);

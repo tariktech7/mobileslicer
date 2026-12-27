@@ -28,12 +28,13 @@ struct EditorViewport: View {
             onDragFinished: { [weak model] result in
                 Task { @MainActor [weak model] in await model?.refreshAfterViewportDrag(result) }
             },
-            allowObjectDrag: !thumbnail && model.editor.transform == nil && !model.editor.busy && !model.slicing,
+            allowObjectDrag: !thumbnail && !model.editor.busy && !model.slicing,
             allowPick: !thumbnail && !model.editor.busy && !model.slicing,
             painting: !thumbnail && model.editor.paintKind != nil,
             command: model.editor.viewportCommand,
             commandGate: model.editor.commandGate
         )
+        .overlay(alignment: .bottom) { if !thumbnail, !preview { DragReadoutLabel().padding(.bottom, 12) } }
         .overlay(alignment: .bottomLeading) {
             if showFrameRate, !thumbnail {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
@@ -42,6 +43,40 @@ struct EditorViewport: View {
                 }.padding(8).allowsHitTesting(false)
             }
         }
+    }
+}
+
+/// Names what is selected, so that nobody has to guess what a tool will change. The cross clears the selection.
+@MainActor
+struct SelectionChip: View {
+    let model: Workspace
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let name {
+            let colors = Palette(scheme: scheme)
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.accent)
+                Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(colors.ink).lineLimit(1).truncationMode(.middle)
+                Button { Task { await model.selectEditorItem(nil) } } label: {
+                    Image(systemName: "xmark").font(.footnote.weight(.semibold)).foregroundStyle(colors.secondary)
+                        .frame(width: 40, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel(tr("Auswahl aufheben")).disabled(!model.editingAvailable)
+            }
+            .padding(.leading, 12).frame(minHeight: 44)
+            .background(.background, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private var name: String? {
+        guard let project = model.project, let first = project.selection.first,
+              project.objects.indices.contains(first.obj) else { return nil }
+        if project.selection.count > 1 { return tr("\(project.selection.count) ausgewählt") }
+        let object = project.objects[first.obj]
+        let label = object.volumes.indices.contains(first.vol) ? object.volumes[first.vol].name : object.name
+        return label.isEmpty ? tr("Ohne Namen") : label
     }
 }
 
@@ -161,16 +196,16 @@ struct ToolpathControls: View {
         } label: { slider, shown in
             VStack(spacing: 2) {
                 slider.frame(width: length).rotationEffect(.degrees(-90))
-                    .frame(width: 44, height: length)
+                    .frame(width: 36, height: length)
                     .accessibilityLabel(tr("Schicht")).accessibilityValue(tr("\(shown + 1) von \(count)"))
                 Group {
                     Text(verbatim: "\(shown + 1)").font(.footnote.weight(.semibold).monospacedDigit())
-                    Text(verbatim: tr("von \(count)")).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(verbatim: "\(count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }.lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 3).accessibilityHidden(true)
             }
         }
-        .frame(width: 54).padding(.vertical, 8)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .frame(width: 36).padding(.top, 6).padding(.bottom, 12)
+        .background(.ultraThinMaterial, in: Capsule())
     }
 
     private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }

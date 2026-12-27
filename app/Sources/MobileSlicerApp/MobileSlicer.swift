@@ -759,6 +759,10 @@ private struct WorkspaceView: View {
                         if preview { ToolpathControls(model: model, toolbar: toolbar) }
                         else { toolbar.padding(8) }
                     }
+                    .overlay(alignment: .topLeading) {
+                        // Leaves room for the three buttons on the right.
+                        if !preview && !inspector { SelectionChip(model: model).padding(8).padding(.trailing, 148) }
+                    }
             }
             if !preview && inspector {
                 ScrollView { EditorInspector(model: model) }

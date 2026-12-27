@@ -152,6 +152,15 @@ void orca_vp_drag_move(double x, double y)
     try { Viewport::get().drag_move(x, y); } catch (...) {}
 }
 
+int32_t orca_vp_drag_value(double *value)
+{
+    double v = 0;
+    int32_t kind = -1;
+    try { kind = orca::Gizmos::get().drag_value(v); } catch (...) {}
+    if (value) *value = v;
+    return kind;
+}
+
 char *orca_vp_drag_end(void)
 {
     try { return out_json(Viewport::get().drag_end()); } catch (...) { return nullptr; }

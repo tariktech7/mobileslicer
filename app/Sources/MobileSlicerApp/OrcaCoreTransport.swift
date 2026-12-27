@@ -184,6 +184,11 @@ public enum OrcaViewportBridge {
 
     public static func dragStart(x: Double, y: Double) -> Bool { orca_vp_drag_start(x, y) }
     public static func dragMove(x: Double, y: Double) { orca_vp_drag_move(x, y) }
+    /// What the finger is changing right now. nil without a handle.
+    public static func dragValue() -> HandleDrag? {
+        var value = 0.0
+        return HandleDrag(code: Int(orca_vp_drag_value(&value)), value: value)
+    }
     public static func paintTap(x: Double, y: Double) -> Bool { orca_vp_paint_tap(x, y) }
 
     @discardableResult
@@ -241,6 +246,7 @@ public enum OrcaViewportBridge {
     public static func pick(x: Double, y: Double) -> String? { nil }
     public static func dragStart(x: Double, y: Double) -> Bool { false }
     public static func dragMove(x: Double, y: Double) {}
+    public static func dragValue() -> HandleDrag? { nil }
     public static func paintTap(x: Double, y: Double) -> Bool { false }
     @discardableResult
     public static func dragEnd() -> String? { nil }

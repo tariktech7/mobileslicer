@@ -15,6 +15,10 @@ final class EditorState {
         /// Size in millimetres. Only known while nothing is turned, otherwise the axes do not match.
         var size: [Double]?
         var millimetres = false
+        /// The numbers as shown first. Only changed ones are applied, so that rounding never moves anything.
+        var shown: [String] = []
+        /// Finished drags on the handles, taken back by „Abbrechen“.
+        var drags = 0
     }
 
     var busy = false
@@ -137,9 +141,24 @@ extension Workspace {
                 if let z = editor.cutPlane?.z { editor.cutHeight = Self.editNumber(z) }
                 renderToken &+= 1
             } else if !json.isEmpty {
-                acceptEdit(try await engine.project(), changed: true)
+                guard !editor.busy else { return }
+                editor.busy = true
+                defer { editor.busy = false }
+                guard let moved = try await engine.commitDrag(json) else { return }
+                acceptEdit(moved, changed: true)
+                if let draft = editor.transform {
+                    var fresh = try await transformDraft(draft.tool, target: draft.target, engine: engine, millimetres: draft.millimetres)
+                    fresh.axis = draft.axis
+                    fresh.editedAxis = draft.axis
+                    fresh.locked = draft.locked
+                    fresh.drags = draft.drags + 1
+                    editor.transform = fresh
+                }
             }
-        } catch { editor.problem = error.localizedDescription }
+        } catch {
+            editor.problem = error.localizedDescription
+            renderToken &+= 1
+        }
     }
 
     func beginTransform(_ tool: TransformTool) async {
@@ -148,25 +167,48 @@ extension Workspace {
         editor.problem = nil
         defer { editor.busy = false }
         do {
-            let current = try await engine.absoluteTransform(target)
-            let values = tool.initial(current)
-            guard values.count == 3 else { throw EngineError.invalidResponse }
-            var draft = EditorState.TransformDraft(tool: tool, target: target, initial: values, fields: values.map(Self.editNumber))
-            if tool == .scale, current.size.count == 3, current.size.allSatisfy({ $0 > 0 }) {
-                let whole = target.vol < 0 ? current
-                    : try await engine.absoluteTransform(Selection(object: target.obj, instance: target.inst))
-                if (current.rotation + whole.rotation).allSatisfy({ abs($0) < 0.01 }) { draft.size = current.size }
-                // A shape is made to a size, a finished model is enlarged.
-                if target.vol >= 0, let size = draft.size { draft.millimetres = true; draft.fields = size.map(Self.editNumber) }
-            }
+            // Handles to drag right on the object. The numbers below stay for exact values.
+            let draft = try await transformDraft(tool, target: target, engine: engine, millimetres: nil)
+            try await engine.setGizmo(tool.gizmo)
+            editor.gizmo = tool.gizmo
             editor.transform = draft
+            renderToken &+= 1
         } catch { editor.problem = error.localizedDescription }
+    }
+
+    private func transformDraft(_ tool: TransformTool, target: Selection, engine: EngineClient,
+                                millimetres: Bool?) async throws -> EditorState.TransformDraft {
+        let current = try await engine.absoluteTransform(target)
+        let values = tool.initial(current)
+        guard values.count == 3 else { throw EngineError.invalidResponse }
+        var draft = EditorState.TransformDraft(tool: tool, target: target, initial: values, fields: values.map(Self.editNumber))
+        if tool == .scale, current.size.count == 3, current.size.allSatisfy({ $0 > 0 }) {
+            let whole = target.vol < 0 ? current
+                : try await engine.absoluteTransform(Selection(object: target.obj, instance: target.inst))
+            if (current.rotation + whole.rotation).allSatisfy({ abs($0) < 0.01 }) { draft.size = current.size }
+            // A shape is made to a size, a finished model is enlarged.
+            if millimetres ?? (target.vol >= 0), let size = draft.size { draft.millimetres = true; draft.fields = size.map(Self.editNumber) }
+        }
+        draft.shown = draft.fields
+        return draft
+    }
+
+    /// Closes the tool. Drags are already part of the project, so canceling takes them back.
+    func cancelTransform() async {
+        guard let draft = editor.transform, !editor.busy else { return }
+        editor.transform = nil
+        editor.problem = nil
+        for _ in 0..<draft.drags { await editProject { try await $0.undo() } }
+        await closeEditorGizmo()
+        await selectEditorItem(draft.target)
     }
 
     func setScaleUnit(millimetres: Bool) {
         guard let draft = editor.transform, draft.millimetres != millimetres, let size = draft.size else { return }
         editor.transform?.millimetres = millimetres
-        editor.transform?.fields = (millimetres ? size : draft.initial).map(Self.editNumber)
+        let fields = (millimetres ? size : draft.initial).map(Self.editNumber)
+        editor.transform?.fields = fields
+        editor.transform?.shown = fields
     }
 
     /// Adds one of Orca's shapes, as an object of its own or as a part of the selected object.
@@ -205,6 +247,11 @@ extension Workspace {
             editor.problem = tr("Die Objektauswahl hat sich geändert.")
             return
         }
+        guard draft.fields != draft.shown else {
+            editor.transform = nil
+            await closeEditorGizmo()
+            return
+        }
         do {
             var fields = draft.fields
             if draft.millimetres, let size = draft.size {
@@ -213,6 +260,7 @@ extension Workspace {
             let values = try draft.tool.values(fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
             if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
                 editor.transform = nil
+                await closeEditorGizmo()
             }
         } catch { editor.problem = tr("Gib eine gültige Zahl ein. Skalierungen müssen größer als null sein.") }
     }

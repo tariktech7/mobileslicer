@@ -1,0 +1,134 @@
+--- a/Gizmos.cpp
++++ b/Gizmos.cpp
+@@ -64,6 +64,14 @@
+     case 8: return c + Vec3d(h.x(), h.y(), -h.z());
+     default: return c + Vec3d(-h.x(), h.y(), -h.z());
+     }
++}
++// MobileSlicer: the scale handles stand clear of the box, so that a finger can tell them apart on small models
++static Vec3d scale_handle_pos(const BoundingBoxf3 &b, int i, double unit)
++{
++    const Vec3d p = scale_grabber_pos(b, i);
++    if (i == 5) return p + Vec3d(0, 0, unit);
++    const Vec3d c = b.center();
++    return p + unit * Vec3d(p.x() - c.x(), p.y() - c.y(), 0).normalized();
+ }
+ static const double ROTATE_GRABBER_OFFSET = 0.15;
+ static const unsigned ROTATE_ANGLE_RESOLUTION = 64;
+@@ -203,7 +211,7 @@
+         std::vector<float> xyz;
+         xyz.reserve(pts.size() * 3);
+         for (const Vec3d &p : pts) xyz.insert(xyz.end(), {float(p.x()), float(p.y()), float(p.z())});
+-        gl_draw_flat(xyz, mode, vp, c, 2.f);
++        gl_draw_flat(xyz, mode, vp, c, 1.5f * std::max(1.f, Gizmos::get().ui_scale()));   // as thick on every display
+     }
+     void mesh(const std::shared_ptr<const TriangleMesh> &m, const Transform3d &t, const ColorRGBA &c) const
+     {
+@@ -451,6 +459,8 @@
+         BoundingBoxf3 b = box.box.transformed(live);
+         Vec3d pts[10];
+         for (int i = 0; i < 10; ++i) pts[i] = scale_grabber_pos(b, i);
++        Vec3d handles[10];
++        for (int i = 0; i < 10; ++i) handles[i] = scale_handle_pos(b, i, (i < 6 ? 1.5 : 0.9) * grabber);
+         // on_render: with Ctrl the grabber that stays in place is grey
+         const int constrained = dragging && m_drag.single_sided ? scale_constraint_id(m_drag.grabber) : -1;
+         dr.lines({pts[6], pts[7], pts[7], pts[8]}, AXES_COLOR[1]);
+@@ -460,7 +470,12 @@
+             bool hover = dragging && m_drag.grabber == i;
+             ColorRGBA col = i < 6 ? (hover ? AXES_HOVER_COLOR[i / 2] : AXES_COLOR[i / 2]) : (hover ? GRABBER_UNIFORM_HOVER_COL : GRABBER_UNIFORM_COL);
+             if (i == constrained) col = CONSTRAINED_COLOR;
+-            dr.mesh(cube_mesh(), Geometry::translation_transform(pts[i]) * Geometry::scale_transform(grabber), col);
++            if (i < 6) {   // arrows along the axes, cubes at the corners for all axes at once
++                static const Vec3d angles[6] = {{0, -0.5 * PI, 0}, {0, 0.5 * PI, 0}, {0.5 * PI, 0, 0}, {-0.5 * PI, 0, 0}, {0, 0, 0}, {0, 0, 0}};
++                dr.lines({pts[i], handles[i]}, col);
++                dr.mesh(cone_mesh(), Geometry::assemble_transform(handles[i], angles[i], Vec3d(0.8 * ext, 0.8 * ext, 2.0 * ext)), col);
++            } else
++                dr.mesh(cube_mesh(), Geometry::translation_transform(handles[i]) * Geometry::scale_transform(grabber), col);
+         }
+     }
+ }
+@@ -598,12 +613,8 @@
+             }
+         }
+     } else {
+-        Vec3d c = box.center, h = box.box.size() * 0.5;
+-        Vec3d pts[10] = {c + Vec3d(-h.x(), 0, -h.z()), c + Vec3d(h.x(), 0, -h.z()), c + Vec3d(0, -h.y(), -h.z()), c + Vec3d(0, h.y(), -h.z()),
+-                         c + Vec3d(0, 0, -h.z()), c + Vec3d(0, 0, h.z()),
+-                         c + Vec3d(-h.x(), -h.y(), -h.z()), c + Vec3d(h.x(), -h.y(), -h.z()), c + Vec3d(h.x(), h.y(), -h.z()), c + Vec3d(-h.x(), h.y(), -h.z())};
+         for (int i = 0; i < 10; ++i)
+-            if (i != 4) consider(i, pts[i]);
++            if (i != 4) consider(i, scale_handle_pos(box.box, i, (i < 6 ? 2.2 : 0.9) * grabber_px() * iz));
+     }
+     if (best.grabber < 0) return false;
+     best.start = box;
+@@ -617,6 +628,15 @@
+     } else if (m_active == "scale") {
+         best.value = 1;
+         best.plane_normal = Vec3d::UnitZ();
++        {
++            // Measured from where the finger is, otherwise the model jumps when the finger is next to the handle.
++            const Vec3d pivot(box.center.x(), box.center.y(), box.box.min.z()), dir = (best.start_pos - pivot).normalized();
++            Vec3d normal = best.grabber == 5 ? Vec3d(d.cross(best.plane_normal).cross(best.plane_normal)) : best.plane_normal;
++            if (normal.norm() > 1e-6 && std::abs(normal.normalized().dot(d)) > 0.09) {
++                const double off = (ray_plane(o, d, best.start_pos, normal.normalized()) - best.start_pos).dot(dir);
++                if (std::abs(off) < 0.5 * (best.start_pos - pivot).norm()) best.start_pos += off * dir;
++            }
++        }
+         best.single_sided = single_sided_scale;   // on_start_dragging: m_starting.ctrl_down
+     } else
+         best.value = 0;
+@@ -716,6 +736,13 @@
+             double step = 2 * PI / ROTATE_SCALE_STEPS;
+             theta = step * std::round(theta / step);
+         }
++        // MobileSlicer: every quarter turn holds, wherever the finger is. It lets go later than it takes hold, so that a
++        // trembling finger does not flicker between the two.
++        {
++            const double quarter = 0.5 * PI, near = quarter * std::round(theta / quarter);
++            dg.held = std::abs(theta - near) < (dg.held ? 8. : 5.) * PI / 180.;
++            if (dg.held) theta = near;
++        }
+         if (std::abs(theta - 2 * PI) < 1e-9) theta = 0;
+         dg.value = theta;
+     } else if (m_active == "scale") {
+@@ -737,6 +764,21 @@
+         if (shift_down) ratio = 0.05 * std::round(ratio / 0.05);
+         if (ratio > 0.0) dg.value = ratio;
+     }
++}
++
++int Gizmos::drag_value(double &value)
++{
++    std::lock_guard<std::mutex> l(m_mutex);
++    value = 0;
++    if (m_drag.grabber < 0) return -1;
++    if (m_active == "move") { value = m_drag.value; return m_drag.grabber; }
++    if (m_active == "rotate") {
++        value = m_drag.value * 180. / PI;
++        if (value > 180. + 1e-9) value -= 360.;
++        return 4 + m_drag.grabber;
++    }
++    if (m_active == "scale") { value = m_drag.value * 100.; return 8 + (m_drag.grabber < 6 ? m_drag.grabber / 2 : 3); }
++    return -1;
+ }
+ 
+ nlohmann::json Gizmos::drag_end()
+--- a/Gizmos.hpp
++++ b/Gizmos.hpp
+@@ -92,6 +92,8 @@
+     void update_planes();
+ 
+     // UI thread
++    // the running drag for a readout: 0-2 move X/Y/Z in mm, 4-6 rotate in degrees, 8-11 scale X/Y/Z/all in %, -1 none
++    int            drag_value(double &value);
+     bool           drag_start(const std::vector<RenderVolume> &vols, unsigned revision, const Camera &cam, double px, double py);
+     void           drag_move(const Camera &cam, double px, double py);
+     nlohmann::json drag_end();
+@@ -115,6 +117,7 @@
+ 
+     struct Drag
+     {
++        bool held{false};   // rotation: at a quarter turn
+         int           grabber{-1};   // move: axis; rotate: axis; scale: 0..9 as GLGizmoScale3D
+         SelBox        start;
+         Slic3r::Vec3d start_pos{0, 0, 0};      // the dragged point at start (m_starting_drag_position)
