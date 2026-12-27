@@ -3,13 +3,15 @@
 
   python tools/release.py IPA --notiz "Was ist neu"               nur lokal vorbereiten und prüfen
   python tools/release.py IPA --notiz "Was ist neu" --hochladen   danach wirklich veröffentlichen
-  python tools/release.py [--hochladen]                           nur die GitHub-Startseite (tools/github)
+  python tools/release.py [--hochladen]                           nur Startseite (tools/github) und Regeln
 
 Öffentlich wird nur eine Kopie der Ordner in PUBLIC, nie dieses Projekt mit seinem Verlauf und den Notizen.
 Hochladen nur nach Tariks Ja.
 """
-import argparse, datetime, io, json, plistlib, re, shutil, subprocess, sys, tarfile, zipfile
+import argparse, datetime, functools, io, json, plistlib, re, shutil, subprocess, sys, tarfile, zipfile
 from pathlib import Path
+
+import check_private
 
 sys.stdout.reconfigure(encoding="utf-8")
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +19,9 @@ MAIN = Path(subprocess.check_output(["git", "rev-parse", "--path-format=absolute
 OUT = MAIN / "build" / "github"
 OWNER, REPO = "tariktech7", "mobileslicer"
 RAW = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main"
-PUBLIC = ["app", "PrinterKit", "engine", "LICENSE", "THIRD_PARTY.md", "tools/release.py"]
+PUBLIC = ["app", "PrinterKit", "engine", "LICENSE", "THIRD_PARTY.md", "CLAUDE.md", "CONTRIBUTING.md",
+          "tools/release.py", "tools/check_private.py", ".github"]
+RULES = PUBLIC[-5:]  # erscheinen auch ohne neue App-Version
 BUNDLE_ID = "com.dadoit.mobileslicer"
 # Persönliche Angaben und Geheimnisse, die nie öffentlich werden dürfen.
 # Rundrufadressen (.255) stehen fest in OrcaSlicer.
@@ -53,7 +57,7 @@ def check_ipa(path):
     return info
 
 
-def export_sources():
+def export_sources(names=PUBLIC):
     if run("git", "status", "--porcelain", cwd=ROOT):
         stop("Es gibt nicht committete Änderungen")
     if not (OUT / ".git").exists():
@@ -65,10 +69,10 @@ def export_sources():
         run("git", "config", "user.name", user["login"], cwd=OUT)
         run("git", "config", "user.email", f"{user['id']}+{user['login']}@users.noreply.github.com", cwd=OUT)
         run("git", "config", "core.autocrlf", "false", cwd=OUT)
-    for name in PUBLIC:
+    for name in names:
         target = OUT / name
         shutil.rmtree(target) if target.is_dir() else target.unlink(missing_ok=True)
-    data = subprocess.check_output(["git", "-c", "core.autocrlf=false", "archive", "HEAD", *PUBLIC], cwd=ROOT)
+    data = subprocess.check_output(["git", "-c", "core.autocrlf=false", "archive", "HEAD", *names], cwd=ROOT)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         tar.extractall(OUT, filter="data")
 
@@ -122,9 +126,32 @@ def check_public():
     for name in names:
         if name == "tools/release.py":
             continue  # enthält die Suchmuster selbst
-        if hit := FORBIDDEN.search((OUT / name).read_bytes()):
+        data = (OUT / name).read_bytes()
+        if hit := FORBIDDEN.search(data):
             stop(f"{name} enthält eine persönliche Angabe an Stelle {hit.start()}")
+        if any(number in re.sub(rb"\W", b"", data) for number in company_numbers()):
+            stop(f"{name} enthält eine Firmennummer")
+    if found := check_private.check(OUT)[1]:
+        stop("Private Angaben: " + ", ".join(f"{name}:{line} {kind}" for name, line, kind in found))
     return len(names)
+
+
+@functools.cache
+def company_numbers():
+    """Firmennummern, die nur auf dem Rechner des Betreuers liegen."""
+    path = Path.home() / ".ki" / "firmendaten.json"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    numbers = {re.sub(r"\D", "", n) for n in re.findall(r"\d[\d ./-]{7,}\d", text)}
+    return [n.encode() for n in numbers if len(n) >= 9]
+
+
+def check_unseen():
+    """Bricht ab, wenn auf GitHub etwas liegt, das hier fehlt. Sonst ginge ein fremder Beitrag verloren."""
+    if not (OUT / ".git").exists() or "origin" not in run("git", "remote", cwd=OUT).split():
+        return
+    run("git", "fetch", "origin", "main", cwd=OUT)
+    if new := run("git", "log", "--format=%h %an: %s", "HEAD..FETCH_HEAD", cwd=OUT):
+        stop(f"Auf GitHub liegen Commits, die hier fehlen. Erst ins Projekt übernehmen:\n{new}")
 
 
 def main():
@@ -133,12 +160,15 @@ def main():
     parser.add_argument("--notiz")
     parser.add_argument("--hochladen", action="store_true")
     args = parser.parse_args()
-    if not args.ipa:  # nur die Startseite, Code und Version bleiben wie veröffentlicht
+    if args.hochladen:
+        check_unseen()
+    if not args.ipa:  # nur Startseite und Regeln, App und Version bleiben wie veröffentlicht
+        export_sources(RULES)
         write_readme()
         print(f"Startseite vorbereitet, {check_public()} Dateien, keine persönlichen Angaben gefunden.")
         if args.hochladen:
             if run("git", "status", "--porcelain", cwd=OUT):
-                run("git", "commit", "-m", "Startseite", cwd=OUT)
+                run("git", "commit", "-m", "Startseite und Regeln", cwd=OUT)
             run("git", "push", "origin", "main", cwd=OUT)
         return
     if not args.notiz:

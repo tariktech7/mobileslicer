@@ -1,0 +1,35 @@
+# Prüft Beiträge auf private Daten und Schlüssel. Nur lesender Zugriff, es wird nichts aus dem Beitrag ausgeführt.
+name: Private data check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REPO: https://github.com/${{ github.repository }}.git
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Check every commit
+        run: |
+          git clone --quiet "$REPO" repo
+          # Das Prüfskript kommt immer aus main, damit ein Beitrag es nicht abschwächen kann.
+          cp repo/tools/check_private.py check_private.py
+          cd repo
+          if [ -n "$NUMBER" ]; then
+            git fetch --quiet origin "refs/pull/$NUMBER/head"
+            commits=$(git rev-list --reverse origin/main..FETCH_HEAD)
+          else
+            commits=$(git rev-parse origin/main)
+          fi
+          failed=0
+          for commit in $commits; do
+            echo "== $commit"
+            git checkout --quiet --force "$commit"
+            python3 -I ../check_private.py . || failed=1
+          done
+          exit $failed
