@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.16",
+          "buildVersion": "16",
+          "date": "2026-12-27",
+          "localizedDescription": "The button for Bambu Handy still opened the App Store instead of the app. It now opens the installed app by its identifier. The same goes for the other printer makers' apps.",
+          "size": 101146486,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.16/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.15",
           "buildVersion": "15",
           "date": "2026-12-27",

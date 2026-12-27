@@ -18,6 +18,7 @@ final class MakerAppTests: XCTestCase {
     }
 
     func testAddresses() {
+        XCTAssertEqual(MakerApp.bambu.bundleID, "bbl.intl.bambulab.com")
         XCTAssertEqual(MakerApp.bambu.store.absoluteString, "https://apps.apple.com/app/id1625671285")
         XCTAssertEqual(MakerApp.bambu.universalLinks.first?.absoluteString, "https://bambulab.com/en/bambuhandy/applink/")
         XCTAssertTrue(MakerApp.bambu.universalLinks.allSatisfy { $0.scheme == "https" })
