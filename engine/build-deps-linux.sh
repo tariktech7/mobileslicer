@@ -263,5 +263,55 @@ if [ ! -e "$PREFIX/lib/libopenvdb.a" ]; then
     -DTBB_ROOT="$PREFIX" -DBoost_ROOT="$PREFIX"
 fi
 
+# OCCT 8.0.1 (exakt die 23 Toolkits, die libslic3r fuer STEP/SVG/TextShape linkt)
+if [ "${MS_ENABLE_STEP:-1}" = "1" ]; then
+  if [ ! -f "$DL/OCCT-8.0.1.zip" ]; then
+    echo ">>> Downloading OCCT-8.0.1.zip ..."
+    curl -fsSL -L --retry 3 -o "$DL/OCCT-8.0.1.zip.tmp" "https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V8_0_1.zip"
+    mv "$DL/OCCT-8.0.1.zip.tmp" "$DL/OCCT-8.0.1.zip"
+  fi
+  if [ ! -e "$PREFIX/lib/occt/libTKernel.a" ]; then
+    unpack "OCCT-8.0.1.zip" "occt"
+    if [ -f "$ORCA_SRC/deps/OCCT/0001-BRepMesh-seam-pcurve-at-edge-parameter.patch" ]; then
+      patch -d "$B/occt" -p1 --batch --forward < "$ORCA_SRC/deps/OCCT/0001-BRepMesh-seam-pcurve-at-edge-parameter.patch"
+    fi
+    OCCT_TOOLKITS="TKDESTEP;TKDE;TKXCAF;TKXSBase;TKVCAF;TKCAF;TKLCAF;TKCDF;TKV3d;TKService;TKMesh;TKBO;TKPrim;TKHLR;TKShHealing;TKTopAlgo;TKGeomAlgo;TKBRep;TKGeomBase;TKG3d;TKG2d;TKMath;TKernel"
+    old_jobs="$JOBS"; JOBS="${OCCT_JOBS:-4}"
+    cmake_dep "OCCT" "$B/occt" "lib/occt/libTKernel.a" \
+      -DCMAKE_C_COMPILER=clang \
+      -DCMAKE_CXX_COMPILER=clang++ \
+      -DCMAKE_CXX_STANDARD=17 \
+      -DBUILD_LIBRARY_TYPE=Static \
+      -DINSTALL_DIR_LAYOUT=Unix \
+      -DINSTALL_DIR_BIN=bin/occt \
+      -DINSTALL_DIR_LIB=lib/occt \
+      -DINSTALL_DIR_INCLUDE=include/occt \
+      -DINSTALL_DIR_CMAKE=lib/cmake/occt \
+      -DBUILD_DOC_Overview=OFF \
+      -DBUILD_MODULE_Draw=OFF \
+      -DBUILD_MODULE_ApplicationFramework=OFF \
+      -DBUILD_MODULE_FoundationClasses=OFF \
+      -DBUILD_MODULE_ModelingAlgorithms=OFF \
+      -DBUILD_MODULE_ModelingData=OFF \
+      -DBUILD_MODULE_Visualization=OFF \
+      -DBUILD_MODULE_DataExchange=OFF \
+      -DBUILD_ADDITIONAL_TOOLKITS="$OCCT_TOOLKITS" \
+      -DUSE_FREETYPE=ON \
+      -D3RDPARTY_FREETYPE_DIR="$PREFIX" \
+      -D3RDPARTY_FREETYPE_INCLUDE_DIR_ft2build="$PREFIX/include/freetype2" \
+      -D3RDPARTY_FREETYPE_INCLUDE_DIR_freetype2="$PREFIX/include/freetype2" \
+      -D3RDPARTY_FREETYPE_LIBRARY="$PREFIX/lib/libfreetype.a" \
+      -D3RDPARTY_FREETYPE_LIBRARY_DIR="$PREFIX/lib" \
+      -DUSE_TCL=OFF -DUSE_TK=OFF -DUSE_XLIB=OFF -DUSE_OPENGL=OFF -DUSE_GLES2=OFF \
+      -DUSE_TBB=OFF -DUSE_RAPIDJSON=OFF -DUSE_DRACO=OFF -DUSE_FFMPEG=OFF -DUSE_FREEIMAGE=OFF \
+      -DUSE_OPENVR=OFF -DUSE_VTK=OFF -DBUILD_ENABLE_FPE_SIGNAL_HANDLER=OFF
+    JOBS="$old_jobs"
+  else
+    log_result "OCCT" "SKIP" "0" "lib/occt/libTKernel.a"
+  fi
+else
+  log_result "OCCT" "SKIP" "0" "uebersprungen (MS_ENABLE_STEP!=1)"
+fi
+
 echo "=== LINUX DEPS REPORT ==="
 cat "$REPORT"

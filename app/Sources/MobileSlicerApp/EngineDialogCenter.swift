@@ -173,10 +173,45 @@ final class EngineDialogCenter {
                     }
                 )
 
-            case .stepMesh:
-                box.value = ["ok": .bool(false)]
-                notify(tr("STEP-Import ist in dieser Version nicht verfügbar und wurde abgebrochen."))
-                return nil
+            case .stepMesh(let linear, let angle, let split):
+                // STEP holds exact curves, the slicer needs triangles. The core suggests what Orca uses on the desktop.
+                let idCancel = 0, idFine = 1, idSimple = 2
+                return PendingEngineDialog(
+                    title: tr("STEP-Datei öffnen"),
+                    message: tr("Wie genau sollen Rundungen werden? Fein ist wie in OrcaSlicer. Einfach öffnet große Dateien schneller."),
+                    buttons: [DialogButton(id: idFine, label: tr("Fein"), prominent: true), DialogButton(id: idSimple, label: tr("Einfach")),
+                              DialogButton(id: idCancel, label: tr("Abbrechen"))],
+                    checkboxTitle: tr("Baugruppe in einzelne Objekte aufteilen"),
+                    defaultCheckbox: split,
+                    buildReply: { button, checked in
+                        ["ok": .bool(button != idCancel), "split": .bool(checked),
+                         "linear": .number(button == idSimple ? max(linear, 0.05) : linear),
+                         "angle": .number(button == idSimple ? max(angle, 0.8) : angle)]
+                    },
+                    respond: { reply in
+                        box.value = reply
+                        semaphore.signal()
+                    }
+                )
+
+            case .other("texture_import", let fields):
+                // OBJ, GLB and FBX can bring colours. The core has already matched them with filaments.
+                let idCancel = 0, idColors = 1, idPlain = 2
+                let matched = fields["ok"] == .bool(true)
+                return PendingEngineDialog(
+                    title: tr("Modell mit Farben"),
+                    message: matched ? tr("Sollen die Farben des Modells übernommen und auf Filamente verteilt werden?")
+                        : tr("Die Farben dieses Modells lassen sich nicht auf Filamente verteilen."),
+                    buttons: (matched ? [DialogButton(id: idColors, label: tr("Farben übernehmen"), prominent: true)] : [])
+                        + [DialogButton(id: idPlain, label: tr("Ohne Farben öffnen"), prominent: !matched), DialogButton(id: idCancel, label: tr("Abbrechen"))],
+                    checkboxTitle: nil,
+                    defaultCheckbox: false,
+                    buildReply: { button, _ in ["action": .string(button == idColors ? "ok" : button == idPlain ? "skip" : "cancel")] },
+                    respond: { reply in
+                        box.value = reply
+                        semaphore.signal()
+                    }
+                )
 
             case .saveProject:
                 if let file = Self.openProjectFile() {
@@ -208,9 +243,6 @@ final class EngineDialogCenter {
                 case "mixed_filament":
                     box.value = ["ok": .bool(false)]
                     notify(tr("Mischfilament-Editor hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen."))
-                case "texture_import":
-                    box.value = ["ok": .bool(false), "action": .string("cancel")]
-                    notify(tr("Textur-Import hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen."))
                 default:
                     box.value = [:]
                     notify(tr("Rückfrage „\(kind)“ wird noch nicht unterstützt und wurde sicher abgebrochen."))

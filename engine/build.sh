@@ -62,12 +62,12 @@ if [ "$MODE" = "all" ] || [ "$MODE" = "ios" ]; then
   cmake --build "$ROOT/smoke-ios" -j "$JOBS"
   file "$ROOT/smoke-ios/toolchain_smoke"
 
-  echo "=== [iOS] Schritt 2: Abhaengigkeiten statisch (Wave 1-4; OCCT nur bei MS_ENABLE_STEP=1) ==="
+  echo "=== [iOS] Schritt 2: Abhaengigkeiten statisch (Wave 1-4; OCCT standardmaessig aktiv) ==="
   bash "$SCRIPT_DIR/build-deps-ios.sh" wave1
   bash "$SCRIPT_DIR/build-deps-ios.sh" wave2
   bash "$SCRIPT_DIR/build-deps-ios.sh" wave3
   bash "$SCRIPT_DIR/build-deps-ios.sh" wave4
-  # Hinweis: OCCT 8.0.1 hat ~5.530 Dateien; fuer iOS standardmaessig uebersprungen (MS_ENABLE_STEP=OFF).
+  # Hinweis: Mit MS_ENABLE_STEP=0 laesst sich OCCT 8.0.1 (23 Toolkits) bei Bedarf ueberspringen.
 
   echo "=== [iOS] Schritt 3+4: libslic3r + ms_engine + ms_engine_test ==="
   bash "$SCRIPT_DIR/build-libslic3r-ios.sh"

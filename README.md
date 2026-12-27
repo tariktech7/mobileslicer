@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-12241b?style=flat-square" alt="License AGPL-3.0"></a>
 </p>
 
-MobileSlicer opens STL and 3MF files, lets you edit them and turns them into a print file, all on the device. Inside runs the engine of [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). No cloud, no account, no ads.
+MobileSlicer opens 3MF, STL, STEP, OBJ and other model files, lets you edit them and turns them into a print file, all on the device. Inside runs the engine of [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). No cloud, no account, no ads.
 
 | Edit | Paint | Settings | Preview |
 |:---:|:---:|:---:|:---:|
@@ -53,7 +53,7 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 
 - **Starting a print on a Bambu Lab printer** does not work from the app. It copies the file to the printer, you start it in Bambu Handy under Files or on the printer's screen.
 - **Other printers than the H2D:** slicing is checked automatically for a few models, but nobody has reported a real print yet. If you try one, please [tell us](https://github.com/tariktech7/mobileslicer/issues/new/choose).
-- **STEP files** cannot be opened yet.
+- **FBX and Draco files** can be opened, but nobody has tested them yet. STEP, OBJ, AMF, GLB and SVG are tested with small sample models.
 - **iOS 17** is untested. The app probably needs iOS 18 or newer.
 
 ## Open source, and it stays that way

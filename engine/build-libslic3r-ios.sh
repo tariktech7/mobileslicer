@@ -135,14 +135,25 @@ if changed:
     print("Updated TARGET guards in src/libslic3r/CMakeLists.txt")
 PY
 
-# Save clean diff back into engine/patches/
+# Save clean diff back into engine/patches/ only if absent
 mkdir -p engine/patches
-git -C "$ORCA_SRC" diff src/libslic3r/Format/STEP.hpp src/libslic3r/CMakeLists.txt > engine/patches/ms-disable-occt.patch
+if [ ! -f engine/patches/ms-disable-occt.patch ]; then
+  git -C "$ORCA_SRC" diff src/libslic3r/Format/STEP.hpp src/libslic3r/CMakeLists.txt > engine/patches/ms-disable-occt.patch
+fi
 
 # 2b. Apply iOS utils patch (guard libproc.h / proc_pidpath on TARGET_OS_IPHONE)
 if ! grep -q "TARGET_OS_IPHONE" "$ORCA_SRC/src/libslic3r/utils.cpp"; then
   git -C "$ORCA_SRC" apply "$PWD/engine/patches/ms-ios-utils.patch"
   echo "Applied ms-ios-utils.patch"
+fi
+
+# OBJ: letzte Zeile ohne Zeilenumbruch mitlesen
+if ! grep -q "MobileSlicer: a last line" "$ORCA_SRC/src/libslic3r/Format/objparser.cpp"; then
+  git -C "$ORCA_SRC" apply "$PWD/engine/patches/ms-obj-last-line.patch"
+fi
+# Vorschau: Pressure Advance beginnt bei 0 statt bei einem zufälligen Wert
+if ! grep -q "MobileSlicer: never set otherwise" "$ORCA_SRC/src/libslic3r/GCode/GCodeProcessor.cpp"; then
+  git -C "$ORCA_SRC" apply "$PWD/engine/patches/ms-pressure-advance-start.patch"
 fi
 
 # 3. Configure & build libslic3r + ms_engine + ms_engine_test for arm64-apple-ios17.0
@@ -155,7 +166,7 @@ cmake -S "$ROOT/stage" -B "$B" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DORCA_SRC="$ORCA_SRC" \
   -DDEPS_PREFIX="$PREFIX" \
-  -DMS_ENABLE_STEP=OFF \
+  -DMS_ENABLE_STEP="${MS_ENABLE_STEP:-1}" \
   -DMS_BUILD_TESTS=ON \
   2>&1 | tee "$ROOT/logs/libslic3r-ios-configure.log"
 

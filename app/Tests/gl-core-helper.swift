@@ -1,0 +1,36 @@
+        final class GL: @unchecked Sendable {
+            typealias P = UnsafeMutableRawPointer
+            let egl = dlopen("libEGL.so.1", RTLD_NOW), gles = dlopen("libGLESv2.so.2", RTLD_NOW)
+            let display: P
+            var config: P?
+            var context: P?, surface: P?
+            let size: Int32 = 900
+            func fn<T>(_ lib: P?, _ name: String, _ type: T.Type) -> T { unsafeBitCast(dlsym(lib, name)!, to: type) }
+            init() {
+                display = fnStatic(egl, "eglGetDisplay", (@convention(c) (P?) -> P?).self)(nil)!
+                _ = fn(egl, "eglInitialize", (@convention(c) (P, P?, P?) -> UInt32).self)(display, nil, nil)
+                _ = fn(egl, "eglBindAPI", (@convention(c) (UInt32) -> UInt32).self)(0x30A0)
+                var count: Int32 = 0
+                let wanted: [Int32] = [0x3033, 1, 0x3040, 0x40, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3025, 24, 0x3026, 8, 0x3038]
+                _ = fn(egl, "eglChooseConfig", (@convention(c) (P, UnsafePointer<Int32>, UnsafeMutablePointer<P?>, Int32, UnsafeMutablePointer<Int32>) -> UInt32).self)(display, wanted, &config, 1, &count)
+            }
+            /// A fresh context, as when SwiftUI replaces the view.
+            func renew() {
+                context = fn(egl, "eglCreateContext", (@convention(c) (P, P?, P?, UnsafePointer<Int32>) -> P?).self)(display, config, nil, [0x3098, 3, 0x30FB, 0, 0x3038])
+                surface = fn(egl, "eglCreatePbufferSurface", (@convention(c) (P, P?, UnsafePointer<Int32>) -> P?).self)(display, config, [0x3057, size, 0x3056, size, 0x3038])
+                use(); orca_gl_created(); orca_gl_resize(size, size)
+            }
+            func use() { _ = fn(egl, "eglMakeCurrent", (@convention(c) (P, P?, P?, P?) -> UInt32).self)(display, surface, surface, context) }
+            func shot(_ name: String) -> [UInt8] {
+                use()
+                for _ in 0..<4 { _ = orca_gl_draw() }
+                var px = [UInt8](repeating: 0, count: Int(size * size) * 4)
+                fn(gles, "glReadPixels", (@convention(c) (Int32, Int32, Int32, Int32, UInt32, UInt32, P) -> Void).self)(0, 0, size, size, 0x1908, 0x1401, &px)
+                let version = fn(gles, "glGetString", (@convention(c) (UInt32) -> UnsafePointer<CChar>?).self)(0x1F02).map { String(cString: $0) } ?? "kein Kontext"
+                step("BILD \(name): \(version) glError=\(fn(gles, "glGetError", (@convention(c) () -> UInt32).self)())")
+                try? Data(px).write(to: URL(fileURLWithPath: "\(ProcessInfo.processInfo.environment["MS_SHOTS"] ?? "/tmp")/\(name).rgba"))
+                return px
+            }
+        }
+        func fnStatic<T>(_ lib: UnsafeMutableRawPointer?, _ name: String, _ type: T.Type) -> T { unsafeBitCast(dlsym(lib, name)!, to: type) }
+        let gl = GL()

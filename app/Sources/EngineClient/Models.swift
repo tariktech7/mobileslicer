@@ -6,7 +6,10 @@ public struct EngineInfo: Decodable, Sendable {
 }
 
 public enum ModelFormat: String, CaseIterable, Sendable {
-    case stl, threeMF = "3mf", step, obj
+    case stl, threeMF = "3mf", step, obj, amf, glb, fbx, drc, svg
+
+    /// All file name endings the app opens, in small letters.
+    public static let fileExtensions = allCases.map(\.rawValue) + ["stp"]
 
     public init?(file: URL) {
         guard file.isFileURL else { return nil }

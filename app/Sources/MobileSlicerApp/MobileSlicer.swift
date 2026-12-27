@@ -983,7 +983,7 @@ private struct WorkspaceView: View {
 
     private var detail: String {
         switch model.area {
-        case .projects: model.fileName == nil ? tr("STL, 3MF oder OBJ auswählen.") : (model.engine == nil ? tr("Datei ausgewählt. Zum Öffnen wird die Engine benötigt.") : tr("Datei bereit."))
+        case .projects: model.fileName == nil ? tr("STL, 3MF, STEP/STP, OBJ, AMF, GLB, FBX, DRC oder SVG auswählen.") : (model.engine == nil ? tr("Datei ausgewählt. Zum Öffnen wird die Engine benötigt.") : tr("Datei bereit."))
         case .edit: model.engine == nil ? tr("Die Engine startet noch.") : tr("Öffne unter Projekte eine Datei zum Bearbeiten.")
         case .settings: tr("Hier wählst du Drucker, Filament und Prozess.")
         case .preview: tr("Nach dem Slicen siehst du hier die Werkzeugwege.")

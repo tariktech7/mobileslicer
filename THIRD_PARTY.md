@@ -6,6 +6,7 @@
 |---|---|---|
 | [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) `1ee0b73` | AGPL-3.0 | engine, profiles, 3D view, fonts and other resources. It is based on Bambu Studio, PrusaSlicer and Slic3r |
 | [LucasCoraca/orcaslicer-android](https://github.com/LucasCoraca/orcaslicer-android) `16b00a0` | AGPL-3.0 | mobile core `mobile/core` and its patch for OrcaSlicer |
+| [Open CASCADE Technology](https://github.com/Open-Cascade-SAS/OCCT) 8.0.1 | LGPL-2.1 with the OCCT exception | opening STEP and SVG files, linked statically. The build scripts in `engine/` let you replace it |
 
 The libraries OrcaSlicer needs (Boost, CGAL, TBB, OpenSSL, curl and others) are downloaded and built by the scripts `engine/build-deps-ios.sh` and `engine/build-curl-ios.sh`, with versions and sources listed there. Our own changes are in `engine/patches/`.
 

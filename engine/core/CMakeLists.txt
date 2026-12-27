@@ -21,6 +21,7 @@ set(MS_CORE_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "engine/core directory"
 set(MS_PUBLIC_INCLUDE "${MS_ENGINE_ROOT}/stage/public_include" CACHE PATH "orca_core.h directory")
 set(DEPS_PREFIX "${MS_ENGINE_ROOT}/deps-linux" CACHE PATH "Static deps prefix")
 set(LIBSLIC3R_BUILD_DIR "${MS_ENGINE_ROOT}/build-libslic3r-linux" CACHE PATH "Prebuilt libslic3r build dir")
+option(MS_ENABLE_STEP "Enable OCCT (STEP/SVG/TextShape)" ON)
 option(MS_BUILD_TESTS "Build core smoke test" ON)
 
 set(CMAKE_MODULE_PATH "${ORCA_SRC}/cmake/modules" ${CMAKE_MODULE_PATH})
@@ -195,12 +196,14 @@ add_dependencies(orcacore orcacore_extracted orcacore_git_hash)
 
 target_compile_definitions(orcacore PUBLIC
   ORCA_MOBILE_CORE=1
-  MS_DISABLE_OCCT=1
   MS_NO_PYTHON=1
   SLIC3R_STATIC=1
   SLIC3R_OPENGL_ES=1
   ENABLE_OPENGL_ES=1
 )
+if(NOT MS_ENABLE_STEP)
+  target_compile_definitions(orcacore PUBLIC MS_DISABLE_OCCT=1)
+endif()
 
 # Include-Reihenfolge: erst unsere Stubs/Compat-Header, dann generierte Shims, dann mobile/core/src, dann Orca
 target_include_directories(orcacore BEFORE PRIVATE
@@ -238,12 +241,46 @@ target_include_directories(orcacore PRIVATE
   "${DEPS_PREFIX}/include/opencv4"
   "${DEPS_PREFIX}/include/freetype2"
 )
+if(MS_ENABLE_STEP)
+  target_include_directories(orcacore PRIVATE "${DEPS_PREFIX}/include/occt")
+endif()
 target_include_directories(orcacore PUBLIC "${MS_PUBLIC_INCLUDE}")
 
 # Alle statischen Abhaengigkeiten (fuer nachgelagerte Executables)
+set(MS_OCCT_LIBS "")
+if(MS_ENABLE_STEP)
+  # Reihenfolge wie in libslic3r/CMakeLists.txt (Abhaengige vor Abhaengigkeiten, TKernel zuletzt)
+  set(MS_OCCT_LIBS
+    "${DEPS_PREFIX}/lib/occt/libTKDESTEP.a"
+    "${DEPS_PREFIX}/lib/occt/libTKDE.a"
+    "${DEPS_PREFIX}/lib/occt/libTKXCAF.a"
+    "${DEPS_PREFIX}/lib/occt/libTKXSBase.a"
+    "${DEPS_PREFIX}/lib/occt/libTKVCAF.a"
+    "${DEPS_PREFIX}/lib/occt/libTKCAF.a"
+    "${DEPS_PREFIX}/lib/occt/libTKLCAF.a"
+    "${DEPS_PREFIX}/lib/occt/libTKCDF.a"
+    "${DEPS_PREFIX}/lib/occt/libTKV3d.a"
+    "${DEPS_PREFIX}/lib/occt/libTKService.a"
+    "${DEPS_PREFIX}/lib/occt/libTKMesh.a"
+    "${DEPS_PREFIX}/lib/occt/libTKBO.a"
+    "${DEPS_PREFIX}/lib/occt/libTKPrim.a"
+    "${DEPS_PREFIX}/lib/occt/libTKHLR.a"
+    "${DEPS_PREFIX}/lib/occt/libTKShHealing.a"
+    "${DEPS_PREFIX}/lib/occt/libTKTopAlgo.a"
+    "${DEPS_PREFIX}/lib/occt/libTKGeomAlgo.a"
+    "${DEPS_PREFIX}/lib/occt/libTKBRep.a"
+    "${DEPS_PREFIX}/lib/occt/libTKGeomBase.a"
+    "${DEPS_PREFIX}/lib/occt/libTKG3d.a"
+    "${DEPS_PREFIX}/lib/occt/libTKG2d.a"
+    "${DEPS_PREFIX}/lib/occt/libTKMath.a"
+    "${DEPS_PREFIX}/lib/occt/libTKernel.a"
+  )
+endif()
+
 set(MS_DEP_LIBS
   ms_libslic3r
   ms_libslic3r_cgal
+  ${MS_OCCT_LIBS}
   ms_libnest2d
   ms_clipper2
   ms_admesh
@@ -292,7 +329,11 @@ set(MS_DEP_LIBS
 )
 
 if(APPLE)
-  target_link_libraries(orcacore PUBLIC ${MS_DEP_LIBS} iconv "-framework OpenGLES" "-framework Foundation" "-framework CoreFoundation" "-framework ModelIO" "-framework Security" "-framework SystemConfiguration")
+  set(MS_APPLE_FRAMEWORKS "-framework OpenGLES" "-framework Foundation" "-framework CoreFoundation" "-framework ModelIO" "-framework Security" "-framework SystemConfiguration")
+  if(MS_ENABLE_STEP)
+    list(APPEND MS_APPLE_FRAMEWORKS "-framework UIKit")
+  endif()
+  target_link_libraries(orcacore PUBLIC ${MS_DEP_LIBS} iconv ${MS_APPLE_FRAMEWORKS})
 else()
   target_link_libraries(orcacore PUBLIC ${MS_DEP_LIBS} GLESv2 EGL fontconfig icudata icui18n icuuc dl rt m)
 endif()

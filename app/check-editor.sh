@@ -10,10 +10,11 @@ BODY="${MS_BODY:-editor-core-body.swift}"
 START="${MS_START:-        // 3. Alle 374}"
 GEN="$MS_OUT/check-editor.generated.sh"
 python3 - "$DIR" "$GEN" "$BODY" "$START" <<'PY'
-import sys
+import re, sys
 folder, out, body_name, start_mark = sys.argv[1:]
 text = open(f"{folder}/check-core.sh", encoding="utf-8").read()
 body = open(f"{folder}/Tests/{body_name}", encoding="utf-8").read()
+body = re.sub(r"^ *// INCLUDE (\S+)$", lambda m: open(f"{folder}/Tests/{m[1]}", encoding="utf-8").read(), body, flags=re.M)
 def once(marker):
     assert text.count(marker) == 1, f"Marke in check-core.sh nicht eindeutig: {marker}"
     return text.index(marker)

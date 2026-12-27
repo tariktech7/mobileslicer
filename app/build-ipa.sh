@@ -69,7 +69,8 @@ let package = Package(
                 .linkedFramework("CoreFoundation"),
                 .linkedFramework("ModelIO"),
                 .linkedFramework("Security"),
-                .linkedFramework("SystemConfiguration")
+                .linkedFramework("SystemConfiguration"),
+                .linkedFramework("UIKit")
             ]
         )
     ]
@@ -85,7 +86,10 @@ cp "$DIST/lib/liborcacore.a" "$CORE_ALL"
 "$SWIFT_BIN/llvm-ar" d "$CORE_ALL" ProcessRunner.cpp.o
 LINK_FLAGS=(-Xlinker -L"$DIST/lib" -Xlinker -force_load -Xlinker "$CORE_ALL")
 ORDERED_LIBS=(
-  libslic3r libslic3r_cgal libvgcode imguizmo imgui md4c-html md4c
+  libslic3r libslic3r_cgal
+  TKDESTEP TKDE TKXCAF TKXSBase TKVCAF TKCAF TKLCAF TKCDF TKV3d TKService TKMesh TKBO TKPrim TKHLR
+  TKShHealing TKTopAlgo TKGeomAlgo TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel
+  libvgcode imguizmo imgui md4c-html md4c
   libnest2d Clipper2 admesh glu-libtess mcut miniz_static minilzo_static qoi semver
   curl opencv_core opencv_imgproc opencv_imgcodecs assimp draco expat freetype jpeg
   libnoise_static nlopt png16 qhullcpp qhullstatic_r ssl crypto openvdb

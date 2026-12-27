@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.1.2",
+          "buildVersion": "19",
+          "date": "2026-12-27",
+          "localizedDescription": "You can now open STEP, OBJ, AMF, GLB and SVG files, not just STL and 3MF. FBX and Draco files open too, but those are untested. STEP files ask how smooth curves should be, and models with colors can bring them along as filaments. The import window only lets you pick files the app can open. The 3D view is a lot faster with large models, especially when one is selected, and runs at up to 120 Hz.",
+          "size": 109225353,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.2/MobileSlicer.ipa"
+        },
+        {
           "version": "1.1.1",
           "buildVersion": "18",
           "date": "2026-12-27",

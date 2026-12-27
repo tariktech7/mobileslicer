@@ -42,10 +42,21 @@ final class EngineClientTests: XCTestCase, @unchecked Sendable {
         _ = try await engine.selectPlate(0)
         _ = try await engine.save(to: file)
         _ = try await engine.undo()
-        for ext in ["stl", "3MF", "STEP", "stp", "obj"] {
-            XCTAssertNotNil(ModelFormat(file: file.appendingPathExtension(ext)))
+    }
+
+    func testModelFormatsRecognizeLocalFilesCaseInsensitively() {
+        let expected: [(String, ModelFormat)] = [
+            ("stl", .stl), ("3MF", .threeMF), ("STEP", .step), ("stp", .step), ("obj", .obj),
+            ("AMF", .amf), ("gLb", .glb), ("FBX", .fbx), ("drc", .drc), ("SvG", .svg)
+        ]
+        let file = URL(fileURLWithPath: "/test/Teil")
+        for (ext, format) in expected {
+            XCTAssertEqual(ModelFormat(file: file.appendingPathExtension(ext)), format)
+            XCTAssertTrue(ModelFormat.fileExtensions.contains(ext.lowercased()))
         }
         XCTAssertNil(ModelFormat(file: file.appendingPathExtension("pdf")))
+        XCTAssertNil(ModelFormat(file: file))
+        XCTAssertNil(URL(string: "https://example.invalid/part.glb").flatMap(ModelFormat.init(file:)))
     }
 
     func testProfileSettingsAndIndexedChange() async throws {

@@ -79,6 +79,12 @@ private final class OrcaRenderThread: @unchecked Sendable {
     private var previewPlate: Int32 = 0
     private var needsDraw = false
     private var sizeDirty = false
+    /// The screen can take a new picture. Drawing more often only makes the device warm.
+    private var screenReady = true
+    /// The screen's clock runs only while something moves. `startClock` gets it going again.
+    private var clockRuns = false
+    private var idleRefreshes = 0
+    var startClock: (@Sendable () -> Void)?
 
     func start(layer: CAEAGLLayer) {
         condition.lock()
@@ -94,6 +100,17 @@ private final class OrcaRenderThread: @unchecked Sendable {
         Self.ownerLock.withLock { Self.owner = identity }
         condition.unlock()
         t.start()
+    }
+
+    /// Called at every refresh of the screen. Returns false once nothing has moved for a while.
+    func screenRefreshed() -> Bool {
+        condition.withLock {
+            idleRefreshes = screenReady ? idleRefreshes + 1 : 0
+            screenReady = true
+            condition.signal()
+            clockRuns = idleRefreshes < 30
+            return clockRuns
+        }
     }
 
     private func enqueue(_ job: @escaping @Sendable () -> Void) {
@@ -242,7 +259,7 @@ private final class OrcaRenderThread: @unchecked Sendable {
             var doResize = false
             var w: Int32 = 0, h: Int32 = 0, scale: Float = 2.0
             condition.lock()
-            while !stopped && !finishPending && (paused || (jobs.isEmpty && !needsDraw)) {
+            while !stopped && !finishPending && (paused || (jobs.isEmpty && !(needsDraw && screenReady))) {
                 condition.wait()
             }
             let finish = finishPending
@@ -251,8 +268,14 @@ private final class OrcaRenderThread: @unchecked Sendable {
                 batch = jobs
                 jobs.removeAll(keepingCapacity: true)
             }
-            if !stopped && !paused && needsDraw {
+            if !stopped && !paused && needsDraw && screenReady {
                 doDraw = true
+                screenReady = false
+                if !clockRuns {
+                    clockRuns = true
+                    idleRefreshes = 0
+                    startClock?()
+                }
                 doResize = sizeDirty
                 w = targetWidth
                 h = targetHeight
@@ -422,6 +445,7 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
     private var lastPanPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
     private var observers: [NSObjectProtocol] = []
+    private var clock: CADisplayLink?
 
     var isPreview = false
     var previewPlate: Int32 = 0
@@ -490,13 +514,34 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
             renderer.shutdown()
             renderer = OrcaRenderThread()
             attached = false
+            stopClock()
         } else if window != nil {
             attached = true
             if UIApplication.shared.applicationState != .active { renderer.pause() }
+            if clock == nil {
+                let link = CADisplayLink(target: self, selector: #selector(screenRefreshed(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+                link.isPaused = true
+                link.add(to: .main, forMode: .common)
+                clock = link
+                renderer.startClock = { [weak self] in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.clock?.isPaused = false } }
+                }
+            }
             renderer.start(layer: eaglLayer)
             renderer.updateMode(preview: isPreview, plate: previewPlate)
             pushSize()
         }
+    }
+
+    @objc private func screenRefreshed(_ link: CADisplayLink) {
+        if !renderer.screenRefreshed() { link.isPaused = true }
+    }
+
+    /// The clock holds on to this view, so it has to end with it.
+    private func stopClock() {
+        clock?.invalidate()
+        clock = nil
     }
 
     override func layoutSubviews() {
@@ -624,6 +669,7 @@ final class OrcaGLView: UIView, UIGestureRecognizerDelegate {
 
     func stop() {
         renderer.shutdown()
+        stopClock()
         let nc = NotificationCenter.default
         observers.forEach(nc.removeObserver)
         observers.removeAll()

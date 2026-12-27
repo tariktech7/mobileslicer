@@ -34,7 +34,7 @@ bash engine/build.sh clean
 
 Hinweise:
 - `JOBS` standardmäßig `4` (iOS) bzw. `6` (Linux). WSL hat rund 7 GiB RAM.
-- OCCT 8.0.1 ist standardmäßig übersprungen (`MS_ENABLE_STEP=OFF`). Für einen späteren STEP-Test: `MS_ENABLE_STEP=1 bash engine/build-deps-ios.sh wave4`.
+- OCCT 8.0.1 (für STEP und SVG) ist dabei, rund 4.200 Dateien je Plattform. Ohne STEP: `MS_ENABLE_STEP=0` für alle Skripte.
 - `build.sh` wurde aus Einzel-Skripten zusammengesetzt; der **komplette Clean-Rebuild ab leerem Verzeichnis** wurde nach den letzten Script-Anpassungen (`ms-ios-utils.patch`, `nanosvg_impl.c`, `draco_static`, `TBB -fno-lto`) nicht noch einmal vollständig neu gestartet, sondern gezielt inkrementell geprüft.
 
 ## C-Schnittstelle & Struktur
@@ -121,10 +121,9 @@ Hinweise:
 12. **`CMakeLists.txt` (`libslic3r`-Einbindung)**: Explizite `STATIC IMPORTED`-Targets für `opencv_core`/`imgproc`/`imgcodecs`, `noise::noise`, `draco::draco`, `OpenVDB::openvdb`, `INTERFACE`-Targets für `cereal::cereal` und `boost_headeronly`; `nanosvg_impl.c` direkt in `libslic3r` eingehängt (behebt fehlende `nsvg*`-Symbole und GNU-`ld`-Archivreihenfolge).
 13. **Minimale G-Code-Defaults in `ms_engine.cpp`**: `layer_change_gcode = "G92 E0"` sowie einfache Start-/End-G-Codes (`M140`, `M104`, `G28`), weil Orcas `full_print_config()` standardmäßig relative Extruder-Distanzen (`M83`) aktiviert und ohne `G92 E0` im Layerwechsel die Validierung ablehnt.
 
-## OCCT / STEP (Bewertung)
+## OCCT / STEP
 
-Ein voller Build von OCCT 8.0.1 (`FoundationClasses`, `ModelingData`, `ModelingAlgorithms`, `DataExchange`) umfasst **5.530 Quelldateien**. Der Testlauf bei `JOBS=2` erreichte nach 6 Minuten `289/5530` Dateien (~805 MiB RAM) und wurde bewusst abgebrochen, um Kern-Slicing, iOS-Link und den Linux-Würfeltest abzuschließen.
-- **Empfehlung:** STEP für M1–M3 per `MS_ENABLE_STEP=OFF` aus lassen (STL/OBJ/3MF/AMF/glTF/FBX funktionieren ohne OCCT). Für M4 prüfen, ob ein stark reduzierter OCCT-Toolkit-Build (nur `TKDESTEP` + direkte Abhängigkeiten) oder eine serverseitige Konvertierung sinnvoller ist.
+Gebaut werden nur die 23 Toolkits, die `libslic3r` für `Format/STEP`, `Format/svg` und `Shape/TextShape` linkt (`BUILD_ADDITIONAL_TOOLKITS`). Sie liegen unter `deps-*/lib/occt`. Mit `MS_ENABLE_STEP=0` springen stattdessen die leeren Funktionen aus `src/occt_stubs.cpp` ein.
 
 ## Linux-Slice-Test (20×20×20 mm Würfel)
 
@@ -155,7 +154,7 @@ Ausgeführt mit `build-libslic3r-linux/ms_engine_test cube20.stl cube20.gcode` (
 ## Auftrag 10 — Zwischenstand Schritt 1 (Linux-Kern `mobile/core`, 26.12.2026)
 
 - **Gebaut:** `liborcacore.a` (**64 MB**) und `core_smoke_test` (**56 MB**) für Linux x86_64 über den **unveränderten** Header `app/Engine/include/orca_core.h` (Adapter: `engine/core/orca_core.cpp`, `engine/core/Host.cpp`, `engine/core/PluginsDisabled.cpp`, `engine/core/generate_cmake.py`, `engine/core/CMakeLists.txt`).
-- **Weggelassen (ohne Absturz, klarer Fehler):** Python-Plugins, `uv`, FFMPEG, WebView, Bambu-Netzwerk-Plugin (`BBLNetworkPlugin`), STEP/OCCT. `plugins.status` liefert `{"error":"Python-Plugins sind in diesem Build deaktiviert."}`.
+- **Weggelassen (ohne Absturz, klarer Fehler):** Python-Plugins, `uv`, FFMPEG, WebView, Bambu-Netzwerk-Plugin (`BBLNetworkPlugin`). `plugins.status` liefert `{"error":"Python-Plugins sind in diesem Build deaktiviert."}`.
 - **Ressourcen (`engine/pack-resources.sh`):** **165 MB** unter `~/mobileslicer/engine-build/dist/resources` (inkl. `info/nozzle_info.json`, `shaders/ES` 248 KB, `i18n/de` + `i18n/en` 2,3 MB, `profiles/` 102 MB, `fonts/` 36 MB, `images/` 25 MB). Der frühere `nozzle_info.json`-Fehler ist behoben.
 - **Linux-End-to-End-Test (`core_smoke_test` + `engine/tests/verify_3mf.py`):**
   - `orca_init` (Deutsch, `error: ""`, `version: 2.3.1`), `presets.select`: **„Bambu Lab H2D 0.4 nozzle“** (`bbl:true`, `extruders:2`), **`Bambu PLA Basic @BBL H2D`**, **`0.20mm Standard @BBL H2D`**.
@@ -194,7 +193,7 @@ Ausgeführt mit `build-libslic3r-linux/ms_engine_test cube20.stl cube20.gcode` (
 Alle folgenden Bereiche sind bewusst nicht enthalten; ihre Befehle stürzen nicht ab:
 - **Python-Plugins & `uv`:** `plugins.status`, `plugins.pages`, `plugins.page_open`, `plugins.page_message`, `plugins.page_close`, `plugins.refresh`, `plugins.open_hub`, `plugins.install_local`, `plugins.pick`, `plugins.window_message`, `plugins.window_close`, `plugins.dock_message`, `plugins.dock_close`, `plugins.progress_cancel`, `plugins.notification_click` → liefern alle `{"error":"Python-Plugins sind in diesem Build deaktiviert."}`.
 - **Bambu-Netzwerk-Plugin (`BBLNetworkPlugin`):** Keine Bambu-Binärdatei; `initialize()` liefert `-1` mit Fehlermeldung `"Bambu-Netzwerk-Plugin ist in diesem Build deaktiviert."`, `is_loaded()` ist `false`.
-- **STEP / OCCT:** `MS_ENABLE_STEP=OFF` (`MS_DISABLE_OCCT=1`); `load_step`, `load_svg` und `load_text_shape` nutzen `occt_stubs.cpp` und liefern `false`/leer.
+- **STEP / OCCT:** eingeschaltet. Nur mit `MS_ENABLE_STEP=0` nutzen `load_step`, `load_svg` und `load_text_shape` die leeren Fassungen aus `occt_stubs.cpp`.
 - **FFMPEG / WebView:** Nicht gebaut (keine System-Abhängigkeit, keine WebView-Engine im Kern).
 - **Offscreen-EGL-Thumbnails (iOS):** `eglCreatePbufferSurface` / `eglCreateContext` liefern unter iOS `EGL_NO_*`; echte Thumbnails auf iOS später über `EAGLContext` oder Metal.
 

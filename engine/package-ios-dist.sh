@@ -36,6 +36,10 @@ cp "$SLIC3R_IOS/deps_src/minilzo/libminilzo_static.a" "$DIST/lib/"
 cp "$SLIC3R_IOS/deps_src/qoi/libqoi.a" "$DIST/lib/"
 cp "$SLIC3R_IOS/lib/libsemver.a" "$DIST/lib/"
 cp -L "$DEPS_IOS/lib/"*.a "$DIST/lib/"
+# Statische OCCT-Bibliotheken (STEP/SVG/TextShape) aus deps-ios/lib/occt uebernehmen
+if [ -d "$DEPS_IOS/lib/occt" ]; then
+  cp -L "$DEPS_IOS/lib/occt/"*.a "$DIST/lib/"
+fi
 # libpng.a ist ein Symlink auf libpng16.a -> Duplikat vermeiden
 rm -f "$DIST/lib/libpng.a"
 
@@ -56,6 +60,29 @@ cat > "$DIST/linker-flags.txt" <<'EOF'
 -lorcacore
 -llibslic3r
 -llibslic3r_cgal
+-lTKDESTEP
+-lTKDE
+-lTKXCAF
+-lTKXSBase
+-lTKVCAF
+-lTKCAF
+-lTKLCAF
+-lTKCDF
+-lTKV3d
+-lTKService
+-lTKMesh
+-lTKBO
+-lTKPrim
+-lTKHLR
+-lTKShHealing
+-lTKTopAlgo
+-lTKGeomAlgo
+-lTKBRep
+-lTKGeomBase
+-lTKG3d
+-lTKG2d
+-lTKMath
+-lTKernel
 -llibvgcode
 -limguizmo
 -limgui
@@ -125,6 +152,7 @@ cat > "$DIST/linker-flags.txt" <<'EOF'
 -framework ModelIO
 -framework Security
 -framework SystemConfiguration
+-framework UIKit
 EOF
 
 echo "=== DIST UEBERSICHT ==="

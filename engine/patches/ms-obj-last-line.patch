@@ -1,0 +1,44 @@
+--- a/src/libslic3r/Format/objparser.cpp
++++ b/src/libslic3r/Format/objparser.cpp
+@@ -705,6 +705,13 @@
+ 			}
+ 			memmove(buf, buf + lastLine, lenPrev);
+ 		}
++    	// MobileSlicer: a last line without a line break counts too, otherwise the model lacks a triangle
++    	if (lenPrev > 0) {
++    		buf[lenPrev] = 0;
++    		char *c = buf;
++    		while (*c == ' ' || *c == '\t') ++c;
++    		obj_parseline(c, data);
++    	}
+     }
+     catch (std::bad_alloc&) {
+     	BOOST_LOG_TRIVIAL(error) << "ObjParser: Out of memory";
+@@ -745,6 +752,13 @@
+             }
+             memmove(buf, buf + lastLine, lenPrev);
+         }
++    	// MobileSlicer: a last line without a line break counts too, otherwise the model lacks a triangle
++    	if (lenPrev > 0) {
++    		buf[lenPrev] = 0;
++    		char *c = buf;
++    		while (*c == ' ' || *c == '\t') ++c;
++    		mtl_parseline(c, data);
++    	}
+     } catch (std::bad_alloc &) {
+         BOOST_LOG_TRIVIAL(error) << "MtlParser: Out of memory";
+     }
+@@ -775,6 +789,13 @@
+             lenPrev = len - lastLine;
+             memmove(buf, buf + lastLine, lenPrev);
+         }
++    	// MobileSlicer: a last line without a line break counts too, otherwise the model lacks a triangle
++    	if (lenPrev > 0) {
++    		buf[lenPrev] = 0;
++    		char *c = buf;
++    		while (*c == ' ' || *c == '\t') ++c;
++    		obj_parseline(c, data);
++    	}
+     }
+     catch (std::bad_alloc&) {
+     	BOOST_LOG_TRIVIAL(error) << "ObjParser: Out of memory";

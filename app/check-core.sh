@@ -612,7 +612,8 @@ LINK_FLAGS=(
   -Xlinker "$SLIC3R_BUILD/deps_src/qoi/libqoi.a"
   -Xlinker "$SLIC3R_BUILD/lib/libsemver.a"
 )
-for a in "$DEPS_LINUX/lib/"*.a; do
+for a in "$DEPS_LINUX/lib/occt/"*.a "$DEPS_LINUX/lib/"*.a; do
+  [ -f "$a" ] || continue
   # libqhullstatic.a ist nicht-reentrant und kollidiert mit libqhullstatic_r.a (QH6248/QH6249)!
   case "$(basename "$a")" in
     libqhullstatic.a) continue ;;

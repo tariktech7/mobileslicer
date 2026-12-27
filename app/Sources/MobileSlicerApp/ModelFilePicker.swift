@@ -1,4 +1,5 @@
 #if os(iOS)
+import EngineClient
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -10,12 +11,21 @@ struct ModelFilePicker: UIViewControllerRepresentable {
     let choose: ([URL]) -> Void
     let cancel: () -> Void
 
+    /// Everything iOS knows under our file extensions. Another app may have claimed .3mf with its own type, so each
+    /// extension brings all of its types. iOS greys out the rest.
+    static var modelTypes: [UTType] {
+        var types: [UTType] = []
+        for ext in ModelFormat.fileExtensions {
+            types += UTType.types(tag: ext, tagClass: .filenameExtension, conformingTo: nil)
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
+        return Array(Set(types))
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(choose: choose, cancel: cancel) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        // Any file can be tapped: another app may have claimed .3mf with its own type, then a list of types would grey
-        // the file out. The extension is checked after the choice.
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.modelTypes, asCopy: true)
         picker.allowsMultipleSelection = multiple
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator

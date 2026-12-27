@@ -54,6 +54,7 @@ cmake -S "$STAGE/core" -B "$B" -G Ninja \
   -DMS_PUBLIC_INCLUDE="$STAGE/public_include" \
   -DDEPS_PREFIX="$ROOT/deps-ios" \
   -DLIBSLIC3R_BUILD_DIR="$ROOT/build-libslic3r-ios" \
+  -DMS_ENABLE_STEP="${MS_ENABLE_STEP:-1}" \
   -DMS_BUILD_TESTS=ON \
   2>&1 | tee "$LOGS/core-ios-configure.log"
 
