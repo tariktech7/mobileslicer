@@ -18,6 +18,8 @@ final class PrinterSyncStore {
     private(set) var link: Link = .offline
     private(set) var connectionError: String?
     private(set) var activity: BambuState.PrintStatus?
+    /// The last report of the connected printer, with targets, lamp and what can be changed. nil while offline.
+    private(set) var live: PrinterSnapshot?
     private(set) var testing = false
     private(set) var sending = false
     private(set) var certificate: Certificate?
@@ -328,9 +330,11 @@ final class PrinterSyncStore {
                             case .connecting, .reconnecting:
                                 self?.staleTimer?.cancel()
                                 self?.link = .offline
+                                self?.live = nil
                             case .connected:
                                 if let bambu = snapshot.bambu {
                                     self?.activity = snapshot.status
+                                    self?.live = snapshot
                                     self?.received(PrinterReading(bambu), from: record.id)
                                     self?.watchStatus(session, timeout: .seconds(30))
                                 } else {
@@ -350,6 +354,7 @@ final class PrinterSyncStore {
                     self?.staleTimer?.cancel()
                     self?.connection = nil
                     self?.bambu = nil
+                    self?.live = nil
                     self?.link = .offline
                     self?.connectionError = error.localizedDescription
                     if let failure = error as? PrinterConnectionError,
@@ -389,9 +394,11 @@ final class PrinterSyncStore {
                         case .connecting: self?.link = .connecting
                         case .reconnecting:
                             self?.link = .offline
+                            self?.live = nil
                             self?.connectionError = PrinterConnectionError.unreachable.localizedDescription
                         case .connected:
                             self?.activity = snapshot.status
+                            self?.live = snapshot
                             self?.received(PrinterReading(snapshot), from: record.id)
                         }
                     }
@@ -401,6 +408,7 @@ final class PrinterSyncStore {
                     guard !Task.isCancelled, self?.generation == id else { return }
                     self?.connection = nil
                     self?.activity = nil
+                    self?.live = nil
                     self?.link = .offline
                     self?.connectionError = error.localizedDescription
                     let failure = error as? PrinterConnectionError
@@ -425,6 +433,7 @@ final class PrinterSyncStore {
             }
             // MQTT can answer pings indefinitely without sending status.
             // Wake the monitor so it reconnects and requests a full report.
+            self.live = nil
             self.link = .offline
             self.connectionError = PrinterSyncIssue.noStatus.errorDescription
             await session.disconnect()
@@ -479,6 +488,12 @@ final class PrinterSyncStore {
         try await connection.start(PrinterJob(upload: upload))
     }
 
+    func set(_ setting: PrinterSetting) async throws {
+        guard let connection, let live else { throw PrinterConnectionError.unreachable }
+        guard live.controls.contains(setting.control) else { throw PrinterConnectionError.authorizationRequired }
+        try await connection.set(setting)
+    }
+
     enum Control { case pause, resume, stop }
 
     func control(_ action: Control) async throws {
@@ -515,6 +530,7 @@ final class PrinterSyncStore {
         staleTimer = nil
         bambu = nil
         activity = nil
+        live = nil
         lastUpload = nil
         if let previous = connection {
             connection = nil

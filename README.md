@@ -37,9 +37,10 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 - **Settings:** the profiles and settings of OrcaSlicer, grouped like on the desktop. The ones you change most are under Favorites. Save your own process profiles.
 - **Preview:** toolpaths by line type, speed or filament, layer by layer.
 - **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code.
-- **Klipper and OctoPrint:** send the print from the app and start it right away, after you confirm. Pause, resume and cancel are in the Printer tab. Klipper needs Moonraker. Not tested on a real printer yet.
+- **Klipper and OctoPrint:** send the print from the app and start it right away, after you confirm. The Printer tab also controls temperatures, speed, pause and cancel, plus fan and light with Klipper. Klipper needs Moonraker. Not tested on a real printer yet.
 - **Bambu Lab on your home network:** read the filaments in the AMS and the installed nozzles, and send the print file to the printer's storage. This works without LAN-only mode. Only tested with an H2D so far.
-- **Camera:** off by default. Switch it on in the Printer tab to watch the print. Bambu Lab printers have to allow it first (LAN Only Liveview in the printer's settings). Not tested on a real printer yet.
+- **Bambu Lab controls:** you can switch the light. If your printer runs in LAN-only mode with developer mode on, temperatures, fans, speed, pause and cancel appear by themselves. Bambu's firmware refuses them otherwise. Not tested on a real printer yet.
+- **Camera:** off by default. Switch it on in the Printer tab to watch the print. Bambu Lab printers have to allow it first (LAN Only Liveview in the printer's settings). Works on an H2D, other printers are untested.
 - **Calibration:** temperature, flow, pressure advance, retraction and more.
 - **Languages:** English and German.
 

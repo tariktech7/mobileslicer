@@ -112,6 +112,7 @@ public struct BambuState: Equatable, Sendable {
     public private(set) var chamber = Temperature()
     public private(set) var errorCode: UInt32?
     public private(set) var requiresSignedCommands: Bool?
+    private(set) var controls = BambuControls()
     public private(set) var amsUnits: [Int: AMSUnit] = [:]
     public private(set) var activeTray: ActiveTray?
     public private(set) var externalSpool: Tray?
@@ -129,9 +130,9 @@ public struct BambuState: Equatable, Sendable {
     mutating func beginSession() {
         // A reconnect can miss any number of deltas. Keep the authorization
         // restriction until the printer explicitly reports its features again.
-        let signed = requiresSignedCommands
+        let signed = requiresSignedCommands == true
         self = BambuState()
-        requiresSignedCommands = signed
+        if signed { requiresSignedCommands = true }
     }
 
     /// The first push_status must carry a usable value. Later ones also count without one (an idle
@@ -145,7 +146,10 @@ public struct BambuState: Equatable, Sendable {
             throw ReportError.invalidJSON
         }
         guard let report = envelope.print, report.command == "push_status", report.hasUpdate || receivedUpdate else { return false }
+        // A complete push replaces rather than extends the previous equipment list.
+        if report.message == 0 { beginSession() }
         receivedUpdate = true
+        controls.apply(report)
 
         if let status = report.status, !status.isEmpty {
             let next = PrintStatus(status)
@@ -333,6 +337,102 @@ public struct BambuState: Equatable, Sendable {
     }
 }
 
+/// The printer sends a baseline followed by deltas. Keep the protocol and
+/// limits with the telemetry, even while the firmware locks the controls.
+struct BambuControls: Equatable, Sendable {
+    static let speeds = [50, 100, 124, 166]
+    private var ready = false
+    private var chamberEditable = false
+    private var nozzleMaximum: Double?
+    private var bedMaximum: Double?
+    private var bedLimit: Double?
+    private var chamberMaximum: Double?
+    private var speed: Int?
+    private var fans: [Int: PrinterFan] = [:]
+    private(set) var fanLimits: [Int: Int] = [:]
+    private(set) var usesBedCommand = false
+    private(set) var usesExtruders = false
+    private(set) var usesAirduct = false
+
+    fileprivate mutating func apply(_ report: PrintPatch) {
+        // msg=1 is a delta. Older LAN firmware omits msg, so require a
+        // feature report or an identifiable baseline, not a lone temperature.
+        if report.message == 0 || (report.message == nil &&
+            (report.features != nil || report.status?.isEmpty == false ||
+             (report.bed != nil && report.nozzle != nil) || report.device?.extruder?.info?.isEmpty == false)) {
+            ready = true
+        }
+        if let features = report.features { usesBedCommand = features & (1 << 39) != 0 }
+        if report.device?.extruder != nil { usesExtruders = true }
+        chamberEditable = report.chamberEditable ?? chamberEditable
+        nozzleMaximum = report.nozzleMaximum ?? nozzleMaximum
+        bedMaximum = report.bedMaximum ?? bedMaximum
+        bedLimit = report.bedLimit ?? bedLimit
+        chamberMaximum = report.chamberMaximum ?? chamberMaximum
+        if let magnitude = report.speedMagnitude, (1...300).contains(magnitude) {
+            speed = magnitude
+        } else if let level = report.speedLevel, (1...4).contains(level) {
+            speed = Self.speeds[level - 1]
+        }
+        if let duct = report.device?.airduct {
+            if !usesAirduct {
+                usesAirduct = true
+                fans.removeAll()
+            }
+            for part in duct.parts ?? [] {
+                guard let packed = part.id, packed >= 0 else { continue }
+                let id = (packed >> 4) & 0xFF
+                guard (1...3).contains(id) else { continue }
+                if let range = part.range, range >= 0 {
+                    fanLimits[id] = min(100, (range >> 16) & 0xFFFF)
+                }
+                if let state = part.state, state >= 0 { updateFan(id, percent: state & 0xFF) }
+            }
+        }
+        guard !usesAirduct else { return }
+        if let gear = report.fanGear, gear >= 0 {
+            for index in 0..<3 {
+                let byte = (gear >> (index * 8)) & 0xFF
+                updateFan(index + 1, percent: (byte * 100 + 127) / 255)
+            }
+        } else {
+            for (index, raw) in report.fanSteps.enumerated() {
+                guard let step = raw, (0...15).contains(step) else { continue }
+                updateFan(index + 1, percent: (step * 100 + 7) / 15)
+            }
+        }
+    }
+
+    private mutating func updateFan(_ id: Int, percent: Int) {
+        guard (0...100).contains(percent) else { return }
+        let kind: PrinterFan.Kind = switch id {
+        case 1: .part
+        case 2: .auxiliary
+        default: .chamber
+        }
+        fans[id] = PrinterFan(id: id, kind: kind, percent: percent)
+    }
+
+    func fill(_ snapshot: inout PrinterSnapshot) {
+        snapshot.fans = fans.values.sorted { $0.id < $1.id }
+        snapshot.speedPercent = speed
+        snapshot.speedChoices = Self.speeds
+        snapshot.nozzleMaximum = nozzleMaximum
+        snapshot.bedMaximum = bedMaximum ?? bedLimit
+        snapshot.chamberMaximum = chamberMaximum
+        snapshot.controls = snapshot.light == nil ? [] : [.light]
+        guard ready, !snapshot.isLocked else { return }
+        snapshot.controls.insert(.job)
+        if snapshot.nozzle.current != nil || snapshot.nozzle.target != nil || snapshot.bambu?.nozzles.isEmpty == false {
+            snapshot.controls.insert(.nozzle)
+        }
+        if snapshot.bed.current != nil || snapshot.bed.target != nil { snapshot.controls.insert(.bed) }
+        if chamberEditable { snapshot.controls.insert(.chamber) }
+        if !fans.isEmpty { snapshot.controls.insert(.fan) }
+        if speed != nil { snapshot.controls.insert(.speed) }
+    }
+}
+
 private struct Envelope: Decodable {
     let print: PrintPatch?
 }
@@ -343,12 +443,21 @@ private struct PrintPatch: Decodable {
     let nozzle, nozzleTarget, bed, bedTarget, chamber: Double?
     let errorCode: UInt32?
     let features: UInt64?
+    let message, speedMagnitude, speedLevel, fanGear: Int?
+    let fanSteps: [Int?]
+    let chamberEditable: Bool?
+    let nozzleMaximum, bedMaximum, bedLimit, chamberMaximum: Double?
     let ams: AMSPatch?
     let external: TrayPatch?
     let externals: [TrayPatch]?
     let device: DevicePatch?
 
     var hasUpdate: Bool {
+        if nozzleMaximum != nil || bedMaximum != nil || bedLimit != nil || chamberMaximum != nil { return true }
+        if speedMagnitude != nil || speedLevel != nil || fanGear != nil || fanSteps.contains(where: { $0 != nil }) {
+            return true
+        }
+        if chamberEditable != nil || device?.airduct?.parts?.isEmpty == false { return true }
         if status?.isEmpty == false || progress != nil || minutes != nil || layer != nil || totalLayers != nil { return true }
         if nozzle != nil || nozzleTarget != nil || bed != nil || bedTarget != nil || chamber != nil { return true }
         if errorCode != nil || features != nil || external?.hasUpdate == true { return true }
@@ -372,6 +481,10 @@ private struct PrintPatch: Decodable {
         case nozzle = "nozzle_temper", nozzleTarget = "nozzle_target_temper"
         case bed = "bed_temper", bedTarget = "bed_target_temper", chamber = "chamber_temper"
         case errorCode = "print_error", features = "fun", ams, external = "vt_tray"
+        case message = "msg", speedMagnitude = "spd_mag", speedLevel = "spd_lvl", fanGear = "fan_gear"
+        case cooling = "cooling_fan_speed", auxiliary = "big_fan1_speed", chamberFan = "big_fan2_speed"
+        case nozzleRange = "nozzle_temp_range", bedRange = "bed_temp_range", bedLimit = "bed_temperature_limit"
+        case chamberEditable = "support_chamber_temp_edit", chamberRange = "support_chamber_temp_edit_range"
         case externals = "vir_slot", device
     }
 
@@ -392,6 +505,16 @@ private struct PrintPatch: Decodable {
             text.lowercased().hasPrefix("0x") ? UInt32(text.dropFirst(2), radix: 16) : UInt32(text)
         }
         features = fields.mask(.features)
+        message = fields.integer(.message)
+        speedMagnitude = fields.integer(.speedMagnitude)
+        speedLevel = fields.integer(.speedLevel)
+        fanGear = fields.integer(.fanGear)
+        fanSteps = [fields.integer(.cooling), fields.integer(.auxiliary), fields.integer(.chamberFan)]
+        chamberEditable = fields.value(.chamberEditable)
+        nozzleMaximum = fields.maximum(.nozzleRange)
+        bedMaximum = fields.maximum(.bedRange)
+        chamberMaximum = fields.maximum(.chamberRange)
+        bedLimit = fields.decimal(.bedLimit).flatMap { $0 >= 0 ? $0 : nil }
         ams = fields.value(.ams)
         external = fields.value(.external)
         externals = fields.items(.externals)
@@ -400,6 +523,23 @@ private struct PrintPatch: Decodable {
 }
 
 private struct DevicePatch: Decodable {
+    struct Airduct: Decodable {
+        struct Part: Decodable {
+            let id, state, range: Int?
+            private enum Key: String, CodingKey { case id, state, range }
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: Key.self)
+                id = fields.integer(.id)
+                state = fields.integer(.state)
+                range = fields.integer(.range)
+            }
+        }
+        let parts: [Part]?
+        private enum Key: String, CodingKey { case parts }
+        init(from decoder: any Decoder) throws {
+            parts = try decoder.container(keyedBy: Key.self).items(.parts)
+        }
+    }
     struct NozzleSystem: Decodable {
         let info: [NozzlePatch]?
         let exist: UInt64?
@@ -441,15 +581,17 @@ private struct DevicePatch: Decodable {
     let nozzle: NozzleSystem?
     let plate: Plate?
     let extruder: Extruders?
+    let airduct: Airduct?
     let chamber: Chamber?
 
-    private enum Key: String, CodingKey { case nozzle, plate, extruder, chamber = "ctc" }
+    private enum Key: String, CodingKey { case nozzle, plate, extruder, airduct, chamber = "ctc" }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
         nozzle = fields.value(.nozzle)
         plate = fields.value(.plate)
         extruder = fields.value(.extruder)
+        airduct = fields.value(.airduct)
         chamber = fields.value(.chamber)
     }
 }
@@ -529,6 +671,14 @@ private struct TrayPatch: Decodable {
 }
 
 private extension KeyedDecodingContainer {
+    func maximum(_ key: Key) -> Double? {
+        guard var list = try? nestedUnkeyedContainer(forKey: key),
+              (try? list.superDecoder()) != nil else { return nil }
+        let limit = (try? list.decode(Double.self)) ?? (try? list.decode(String.self)).flatMap(Double.init)
+        guard let limit, limit.isFinite, limit >= 0 else { return nil }
+        return limit
+    }
+
     // Delta reports may contain placeholders for slots that were not updated.
     func items<T: Decodable>(_ key: Key) -> [T]? {
         guard var list = try? nestedUnkeyedContainer(forKey: key) else { return nil }

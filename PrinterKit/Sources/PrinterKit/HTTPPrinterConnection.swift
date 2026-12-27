@@ -76,22 +76,36 @@ private final class PrinterHTTPSession: Sendable {
     deinit { session.invalidateAndCancel() }
 }
 
+private struct HTTPPrinterStatus: Sendable {
+    let snapshot: PrinterSnapshot
+    let objects: MoonrakerObjects?
+}
+
 private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
     let kind: HTTPPrinterKind
     let baseURL: URL
     let apiKey: String?
     let owner: PrinterHTTPSession
+    let scriptOwner: PrinterHTTPSession?
     var session: URLSession { owner.session }
 
-    func status() async throws -> PrinterSnapshot {
+    func status(objects: MoonrakerObjects? = nil) async throws -> HTTPPrinterStatus {
         var snapshot = PrinterSnapshot()
         snapshot.link = .connected
+        var discovered: MoonrakerObjects?
         switch kind {
         case .moonraker:
-            let query = ["print_stats", "virtual_sdcard", "extruder", "heater_bed"].map {
-                URLQueryItem(name: $0, value: nil)
+            var available: MoonrakerObjects
+            if let objects {
+                available = objects
+            } else {
+                let list = try Self.object(await send(request("printer/objects/list")))
+                guard let names = (list["result"] as? [String: Any])?["objects"] as? [String] else {
+                    throw PrinterConnectionError.invalidResponse
+                }
+                available = try MoonrakerObjects(names)
             }
-            let data = try await send(request("printer/objects/query", query: query))
+            let data = try await send(request("printer/objects/query", query: available.query))
             let json = try Self.object(data)
             guard let status = (json["result"] as? [String: Any])?["status"] as? [String: Any], !status.isEmpty else {
                 throw PrinterConnectionError.invalidResponse
@@ -107,6 +121,8 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
             }
             snapshot.nozzle = Self.temperature(status["extruder"], current: "temperature")
             snapshot.bed = Self.temperature(status["heater_bed"], current: "temperature")
+            available.read(status, into: &snapshot)
+            discovered = available
         case .octoPrint:
             let job = try Self.object(await send(request("api/job")))
             let telemetry = job["progress"] as? [String: Any]
@@ -121,11 +137,47 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
                 snapshot.nozzle = Self.temperature(temperatures?["tool0"], current: "actual")
                 snapshot.bed = Self.temperature(temperatures?["bed"], current: "actual")
                 snapshot.chamber = Self.temperature(temperatures?["chamber"], current: "actual")
+                let state = printer["state"] as? [String: Any]
+                let flags = state?["flags"] as? [String: Any]
+                if flags?["operational"] as? Bool != false {
+                    snapshot.controls = [.job, .speed]
+                    if temperatures?["tool0"] is [String: Any] { snapshot.controls.insert(.nozzle) }
+                    if temperatures?["bed"] is [String: Any] { snapshot.controls.insert(.bed) }
+                }
             } catch PrinterConnectionError.httpStatus(409) {
                 // OctoPrint is reachable while the printer attached to it is offline.
             }
         }
-        return snapshot
+        return HTTPPrinterStatus(snapshot: snapshot, objects: discovered)
+    }
+
+    func set(_ setting: PrinterSetting, objects: MoonrakerObjects?) async throws {
+        do {
+            switch kind {
+            case .moonraker:
+                guard let objects, let scriptOwner else { throw PrinterConnectionError.commandRejected }
+                let script = try objects.script(setting)
+                let post = try request("printer/gcode/script", method: "POST", body: ["script": script])
+                let response = try Self.object(await send(post, via: scriptOwner))
+                guard response["result"] as? String == "ok" else { throw PrinterConnectionError.commandRejected }
+            case .octoPrint:
+                let post: URLRequest
+                switch setting {
+                case .nozzle(let value, id: 0):
+                    post = try request("api/printer/tool", method: "POST",
+                                       body: ["command": "target", "targets": ["tool0": value]])
+                case .bed(let value):
+                    post = try request("api/printer/bed", method: "POST", body: ["command": "target", "target": value])
+                case .speed(let value):
+                    post = try request("api/printer/printhead", method: "POST", body: ["command": "feedrate", "factor": value])
+                case .nozzle, .chamber, .fan, .light:
+                    throw PrinterConnectionError.commandRejected
+                }
+                _ = try await send(post)
+            }
+        } catch PrinterConnectionError.httpStatus(let code) where [400, 409, 422].contains(code) {
+            throw PrinterConnectionError.commandRejected
+        }
     }
 
     func cameraAvailable() async -> Bool {
@@ -290,11 +342,12 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
         return request
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        defer { withExtendedLifetime(owner) {} }
+    private func send(_ request: URLRequest, via alternate: PrinterHTTPSession? = nil) async throws -> Data {
+        let transport = alternate ?? owner
+        defer { withExtendedLifetime(transport) {} }
         do {
             try Task.checkCancellation()
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await transport.session.data(for: request)
             try check(response, data: data)
             return data
         } catch { throw PrinterConnectionError.network(error) }
@@ -437,7 +490,9 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
     private let pollInterval: Duration
     private var statesFeed = PrinterStates()
     private var generation: UUID?
-    private var connecting: Task<PrinterSnapshot, any Error>?
+    private var connecting: Task<HTTPPrinterStatus, any Error>?
+    private var objects: MoonrakerObjects?
+    private var settingTask: Task<Void, any Error>?
     private var polling: Task<Void, Never>?
     private var runningCommand: Task<Void, any Error>?
     private var uploadTask: Task<String, any Error>?
@@ -456,15 +511,20 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
             throw PrinterConnectionError.invalidAccessCode
         }
         let delegate = PrinterHTTPDelegate()
+        // A queued G-code script may keep its HTTP connection busy even with
+        // a single connection per host. Give status polling its own session.
+        let scripts = kind == .moonraker
+            ? PrinterHTTPSession(URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)) : nil
         client = PrinterHTTPClient(kind: kind, baseURL: baseURL, apiKey: apiKey,
                                    owner: PrinterHTTPSession(URLSession(configuration: configuration, delegate: delegate,
-                                                                          delegateQueue: nil)))
+                                                                          delegateQueue: nil)), scriptOwner: scripts)
         self.pollInterval = max(.milliseconds(20), pollInterval)
         available = capabilities
     }
 
     deinit {
         connecting?.cancel()
+        settingTask?.cancel()
         polling?.cancel()
         uploadTask?.cancel()
         statesFeed.finish()
@@ -495,16 +555,22 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
             let status = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             guard generation == id, !Task.isCancelled else { throw PrinterConnectionError.cancelled }
             connecting = nil
-            statesFeed.snapshot = status
-            statesFeed.publish()
+            publish(status)
             let interval = self.pollInterval
             polling = Task { [weak self] in
                 if await client.cameraAvailable() { await self?.addCamera(id: id) }
+                var known = status.objects
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: interval) } catch { return }
-                    let result: Result<PrinterSnapshot, PrinterConnectionError>
-                    do { result = .success(try await client.status()) }
-                    catch { result = .failure(.network(error)) }
+                    let result: Result<HTTPPrinterStatus, PrinterConnectionError>
+                    do {
+                        let update = try await client.status(objects: known)
+                        known = update.objects
+                        result = .success(update)
+                    } catch {
+                        known = nil
+                        result = .failure(.network(error))
+                    }
                     guard await self?.apply(result, id: id) == true else { return }
                 }
             }
@@ -560,6 +626,31 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
 
     public func cancelUpload() { uploadTask?.cancel() }
 
+    public func set(_ setting: PrinterSetting) async throws {
+        let status = statesFeed.snapshot
+        guard status.link == .connected, let id = generation else { throw PrinterConnectionError.unreachable }
+        guard status.controls.contains(setting.control) else { throw PrinterConnectionError.commandRejected }
+        let valid: Bool
+        switch setting {
+        case .nozzle(let value, let id): valid = id == 0 && value >= 0 && Double(value) <= (status.nozzleMaximum ?? 300)
+        case .bed(let value): valid = value >= 0 && Double(value) <= (status.bedMaximum ?? 120)
+        case .chamber: valid = false
+        case .speed(let value): valid = (10...300).contains(value)
+        case .fan(let value, let id): valid = id == 0 && (0...100).contains(value)
+        case .light: valid = true
+        }
+        guard valid else { throw PrinterConnectionError.commandRejected }
+        guard !Task.isCancelled else { throw PrinterConnectionError.cancelled }
+        guard settingTask == nil else { throw PrinterConnectionError.busy }
+        let task = Task { [client, objects] in try await client.set(setting, objects: objects) }
+        settingTask = task
+        defer { settingTask = nil }
+        do {
+            try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            guard generation == id, !task.isCancelled, !Task.isCancelled else { throw PrinterConnectionError.cancelled }
+        } catch { throw PrinterConnectionError.network(error) }
+    }
+
     public func start(_ job: PrinterJob) async throws {
         try await run("start", upload: job.upload)
     }
@@ -603,12 +694,19 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
         if generation == id { available.insert(.camera) }
     }
 
-    private func apply(_ result: Result<PrinterSnapshot, PrinterConnectionError>, id: UUID) -> Bool {
+    private func publish(_ status: HTTPPrinterStatus) {
+        objects = status.objects
+        statesFeed.snapshot = status.snapshot
+        if status.snapshot.controls.contains(.light) { available.insert(.light) }
+        else { available.remove(.light) }
+        statesFeed.publish()
+    }
+
+    private func apply(_ result: Result<HTTPPrinterStatus, PrinterConnectionError>, id: UUID) -> Bool {
         guard generation == id, !Task.isCancelled else { return false }
         switch result {
         case .success(let status):
-            statesFeed.snapshot = status
-            statesFeed.publish()
+            publish(status)
         case .failure(let failure):
             if failure == .invalidAccessCode || failure == .authorizationRequired {
                 generation = nil
@@ -623,6 +721,9 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
 
     private func setLink(_ link: PrinterSnapshot.Link) {
         if link != .connected {
+            statesFeed.snapshot.controls.removeAll()
+            settingTask?.cancel()
+            objects = nil
             uploads.removeAll()
             uploadTask?.cancel()
         }

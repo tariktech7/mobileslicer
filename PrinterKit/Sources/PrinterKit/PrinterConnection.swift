@@ -93,6 +93,48 @@ public struct PrinterCapabilities: OptionSet, Sendable {
     public static let light = Self(rawValue: 4)
 }
 
+public enum PrinterControl: Hashable, Sendable {
+    case light, nozzle, bed, chamber, fan, speed
+    /// Pause, resume and stop
+    case job
+}
+
+/// One change to the printer. Temperatures in °C with 0 for off, the others in percent.
+public enum PrinterSetting: Equatable, Sendable {
+    case light(Bool)
+    /// `id` as in `BambuState.nozzles`, 0 for printers with one nozzle
+    case nozzle(Int, id: Int = 0)
+    case bed(Int), chamber(Int)
+    /// `id` as in `PrinterSnapshot.fans`
+    case fan(Int, id: Int = 0)
+    case speed(Int)
+
+    public var control: PrinterControl {
+        switch self {
+        case .light: .light
+        case .nozzle: .nozzle
+        case .bed: .bed
+        case .chamber: .chamber
+        case .fan: .fan
+        case .speed: .speed
+        }
+    }
+}
+
+public struct PrinterFan: Equatable, Identifiable, Sendable {
+    public enum Kind: Sendable { case part, auxiliary, chamber }
+
+    public let id: Int
+    public let kind: Kind
+    public let percent: Int
+
+    public init(id: Int = 0, kind: Kind = .part, percent: Int) {
+        self.id = id
+        self.kind = kind
+        self.percent = percent
+    }
+}
+
 public struct PrinterSnapshot: Equatable, Sendable {
     public enum Link: Equatable, Sendable {
         case disconnected, connecting, connected, reconnecting
@@ -112,6 +154,23 @@ public struct PrinterSnapshot: Equatable, Sendable {
     public var bed = Temperature()
     public var chamber = Temperature()
     public var bambu: BambuState?
+    /// nil if the printer has no lamp that can be switched
+    public var light: Bool?
+    public var fans: [PrinterFan] = []
+    public var slots: [PrinterSlot] = []
+    public var speedPercent: Int?
+    /// The only speeds the printer knows, from slow to fast. Empty if any percentage works.
+    public var speedChoices: [Int] = []
+    public var currentLayer: Int?
+    public var totalLayers: Int?
+    /// Highest target the printer accepts, if it says so
+    public var nozzleMaximum: Double?
+    public var bedMaximum: Double?
+    public var chamberMaximum: Double?
+    /// A Bambu Lab printer that only takes commands from Bambu's own apps. Developer mode at the printer lifts this.
+    public var isLocked: Bool { bambu?.requiresSignedCommands == true }
+    /// What this printer lets the app change right now. The app shows no control that is missing here.
+    public var controls: Set<PrinterControl> = []
 
     public init() {}
 }
@@ -160,6 +219,7 @@ public protocol PrinterConnection: Sendable {
     func upload(file: URL, progress: @escaping PrinterUploadHandler) async throws -> PrinterUpload
     func cancelUpload() async
     func start(_ job: PrinterJob) async throws
+    func set(_ setting: PrinterSetting) async throws
     func pause() async throws
     func resume() async throws
     func stop() async throws
@@ -196,4 +256,8 @@ func uploadName(_ file: URL) throws -> String {
               CharacterSet.controlCharacters.contains($0) || [34, 47, 92].contains($0.value)
           }) else { throw PrinterConnectionError.invalidFile }
     return name
+}
+
+public extension PrinterConnection {
+    func set(_ setting: PrinterSetting) async throws { throw PrinterConnectionError.commandRejected }
 }

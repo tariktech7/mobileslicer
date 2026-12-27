@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.13",
+          "buildVersion": "13",
+          "date": "2026-12-27",
+          "localizedDescription": "New Printer tab. The camera picture is now framed by the print progress, with the finish time in it. Below it you find the light and one tile for every temperature, fan and the speed. Tap a tile to change it. Hold Stop to cancel a print.\nKlipper: light, nozzle, bed, fan, speed, pause and cancel. OctoPrint: nozzle, bed, speed, pause and cancel.\nBambu Lab: the light works in normal mode. If the printer runs in LAN-only mode with developer mode on, temperatures, fans, speed, pause and cancel appear by themselves.\nThe new controls have only been tested against simulated printers. Please stay next to your printer when you try them.",
+          "size": 100711258,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.13/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.12",
           "buildVersion": "12",
           "date": "2026-12-27",

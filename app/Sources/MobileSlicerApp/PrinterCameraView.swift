@@ -152,7 +152,7 @@ private struct VideoLayer: UIViewRepresentable {
     func updateUIView(_ view: Host, context: Context) { view.setNeedsLayout() }
 }
 
-private struct CameraPicture: View {
+struct PrinterCameraSurface: View {
     let player: PrinterCameraPlayer
     let retry: () -> Void
 
@@ -205,7 +205,7 @@ struct PrinterCameraCard: View {
             if on {
                 Group {
                     // The video layer can only be in one place at a time.
-                    if large { Color.black } else { CameraPicture(player: player) { player.start(store) } }
+                    if large { Color.black } else { PrinterCameraSurface(player: player) { player.start(store) } }
                 }
                 .aspectRatio(failed ? 16 / 9 : player.aspect, contentMode: .fit)
                 .frame(maxWidth: .infinity)
@@ -229,7 +229,7 @@ struct PrinterCameraCard: View {
             if phase == .active { player.start(store) } else if phase == .background { player.stop() }
         }
         .fullScreenCover(isPresented: $large) {
-            CameraPicture(player: player) { player.start(store) }
+            PrinterCameraSurface(player: player) { player.start(store) }
                 .ignoresSafeArea()
                 .overlay(alignment: .topTrailing) {
                     CloseButton { large = false }.font(.title3).foregroundStyle(.white).frame(width: 44, height: 44)

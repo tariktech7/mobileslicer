@@ -9,6 +9,28 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
     private static let aliasLock = NSLock()
     nonisolated(unsafe) private static var firstAliasUpload = true
     static let startReceived = XCTestExpectation(description: "OctoPrint received start request")
+    static let scriptReceived = XCTestExpectation(description: "Script held by Moonraker")
+    private static let requestLock = NSLock()
+    nonisolated(unsafe) private static var posts: [String: [(String, Data)]] = [:]
+
+    static func settings(_ host: String) -> [(String, Data)] {
+        requestLock.withLock { posts[host] ?? [] }
+    }
+
+    private func record(_ host: String, _ path: String) {
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 512)
+            while true {
+                let count = stream.read(&bytes, maxLength: 512)
+                if count <= 0 { break }
+                data.append(contentsOf: bytes.prefix(count))
+            }
+        }
+        Self.requestLock.withLock { Self.posts[host, default: []].append((path, data)) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -23,6 +45,35 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
             (status, body) = (403, #"{"error":"Forbidden"}"#)
         } else {
             switch (request.httpMethod, url.path) {
+            case ("GET", "/prefix/printer/objects/list"):
+                switch host {
+                case "controls.invalid", "blocked.invalid":
+                    (status, body) = (200, #"{"result":{"objects":["print_stats","virtual_sdcard","extruder","heater_bed","fan","gcode_move","configfile","temperature_sensor room","temperature_sensor Chamber_Air","led tool_led","neopixel case_light","output_pin other"]}}"#)
+                case "pin.invalid":
+                    (status, body) = (200, #"{"result":{"objects":["output_pin chamber_lamp","heater_generic chamber","gcode_move"]}}"#)
+                default:
+                    (status, body) = (200, #"{"result":{"objects":["print_stats","virtual_sdcard","extruder","heater_bed","heater_fan hotend","temperature_sensor ambient","led case_light\nM107","output_pin lamp\"","neopixel led EXTRA=1","dotstar unrelated"]}}"#)
+                }
+            case ("GET", "/prefix/printer/objects/query") where host == "controls.invalid" || host == "blocked.invalid":
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let expected: Set<String> = ["print_stats", "virtual_sdcard", "extruder", "heater_bed", "fan",
+                                             "gcode_move", "temperature_sensor Chamber_Air", "neopixel case_light"]
+                let initial = items.contains(URLQueryItem(name: "configfile", value: "settings"))
+                guard Set(items.map(\.name)) == (initial ? expected.union(["configfile"]) : expected) else {
+                    client.urlProtocol(self, didFailWithError: URLError(.badURL))
+                    return
+                }
+                let settings = initial ? #""configfile":{"settings":{"extruder":{"max_temp":325},"heater_bed":{"max_temp":95}}},"# : ""
+                (status, body) = (200, """
+                {"result":{"status":{\(settings)
+                "print_stats":{"state":"printing","info":{"current_layer":\(initial ? 7 : 8),"total_layer":75}},
+                "virtual_sdcard":{"progress":0.1},"extruder":{"temperature":211,"target":215},
+                "heater_bed":{"temperature":60,"target":60},"temperature_sensor Chamber_Air":{"temperature":32.5},
+                "fan":{"speed":0.45},"gcode_move":{"speed_factor":1.25},
+                "neopixel case_light":{"color_data":[[0,0,0,0],[0,0,0.2,0]]}}}}
+                """)
+            case ("GET", "/prefix/printer/objects/query") where host == "pin.invalid":
+                (status, body) = (200, #"{"result":{"status":{"output_pin chamber_lamp":{"value":0},"heater_generic chamber":{"temperature":40,"target":45},"gcode_move":{"speed_factor":1}}}}"#)
             case ("GET", "/prefix/printer/objects/query"):
                 let names = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) ?? []
                 guard Set(names) == ["print_stats", "virtual_sdcard", "extruder", "heater_bed"] else {
@@ -36,6 +87,13 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
                 """)
             case ("GET", "/prefix/server/webcams/list"):
                 (status, body) = (200, #"{"result":{"webcams":[]}}"#)
+            case ("POST", "/prefix/printer/gcode/script"):
+                record(host, url.path)
+                if host == "blocked.invalid" {
+                    Self.scriptReceived.fulfill()
+                    return
+                }
+                (status, body) = host == "rejected.invalid" ? (200, #"{"error":{"message":"Rejected"}}"#) : (200, #"{"result":"ok"}"#)
             case ("POST", "/prefix/server/files/upload"):
                 if host == "started.invalid" {
                     (status, body) = (201, #"{"item":{"root":"gcodes","path":"job.gcode"},"print_started":true}"#)
@@ -56,8 +114,13 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
                 (status, body) = (409, #"{"error":"No job"}"#)
             case ("GET", "/api/job"):
                 (status, body) = (200, #"{"state":"Paused","progress":{"completion":42.5,"printTimeLeft":120}}"#)
+            case ("GET", "/api/printer") where host == "offline.invalid":
+                (status, body) = (409, "{}")
             case ("GET", "/api/printer"):
                 (status, body) = (200, #"{"temperature":{"tool0":{"actual":215,"target":220},"bed":{"actual":60,"target":61}}}"#)
+            case ("POST", "/api/printer/tool"), ("POST", "/api/printer/bed"), ("POST", "/api/printer/printhead"):
+                record(host, url.path)
+                (status, body) = host == "limits.invalid" ? (400, "{}") : (204, "")
             case ("GET", "/api/settings"):
                 (status, body) = (200, #"{"webcam":{"webcams":[]}}"#)
             case ("POST", "/api/job"):
@@ -101,6 +164,193 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
 }
 
 final class HTTPPrinterConnectionTests: XCTestCase, @unchecked Sendable {
+    private func assertRejected(_ settings: [PrinterSetting], on printer: any PrinterConnection,
+                                expected: PrinterConnectionError = .commandRejected) async {
+        for setting in settings {
+            do {
+                try await printer.set(setting)
+                XCTFail("Accepted \(setting)")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, expected, "\(setting)") }
+        }
+    }
+
+    private func scripts(_ host: String) throws -> [String] {
+        try StubPrinterHTTP.settings(host).map { route, data in
+            XCTAssertEqual(route, "/prefix/printer/gcode/script")
+            return try XCTUnwrap(JSONDecoder().decode([String: String].self, from: data)["script"])
+        }
+    }
+
+    func testMoonrakerDiscoveryTelemetryAndAllSettings() async throws {
+        let printer: any PrinterConnection = try makePrinter(.moonraker, "http://controls.invalid/prefix")
+        var stream = await printer.states().makeAsyncIterator()
+        let initial = await stream.next()
+        XCTAssertEqual(initial?.controls, [])
+        await assertRejected([.light(true)], on: printer, expected: .unreachable)
+        try await printer.connect()
+        let state = await stream.next()
+        XCTAssertEqual(state?.controls, [.nozzle, .bed, .fan, .speed, .light, .job])
+        XCTAssertEqual(state?.nozzleMaximum, 325)
+        XCTAssertEqual(state?.bedMaximum, 95)
+        XCTAssertEqual(state?.currentLayer, 7)
+        XCTAssertEqual(state?.totalLayers, 75)
+        XCTAssertEqual(state?.fans, [PrinterFan(percent: 45)])
+        XCTAssertEqual(state?.speedPercent, 125)
+        XCTAssertEqual(state?.chamber.current, 32.5)
+        XCTAssertNil(state?.chamber.target)
+        XCTAssertEqual(state?.light, true)
+        let capabilities = await printer.capabilities()
+        XCTAssertTrue(capabilities.contains(.light))
+        for setting in [PrinterSetting.nozzle(325), .nozzle(0), .bed(95), .bed(0), .speed(10), .speed(300),
+                        .fan(0), .fan(50), .fan(100), .light(true), .light(false)] {
+            try await printer.set(setting)
+        }
+        await assertRejected([.nozzle(326), .nozzle(-1), .bed(96), .bed(-1), .speed(9), .speed(301),
+                              .fan(-1), .fan(101), .fan(Int.max), .fan(50, id: 1), .nozzle(200, id: 1),
+                              .chamber(45)], on: printer)
+        XCTAssertEqual(try scripts("controls.invalid"), [
+            "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=325", "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0",
+            "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=95", "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0",
+            "M220 S10", "M220 S300", "M107", "M106 S128", "M106 S255",
+            "SET_LED LED=case_light RED=1 GREEN=1 BLUE=1 SYNC=0", "SET_LED LED=case_light RED=0 GREEN=0 BLUE=0 SYNC=0"
+        ])
+        await printer.disconnect()
+        let disconnected = await stream.next()
+        XCTAssertEqual(disconnected?.controls, [])
+        await assertRejected([.speed(100)], on: printer, expected: .unreachable)
+    }
+
+    func testMoonrakerPinAndChamberHeaterWithoutBedOrTool() async throws {
+        let printer = try makePrinter(.moonraker, "http://pin.invalid/prefix")
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        let state = await stream.next()
+        XCTAssertEqual(state?.controls, [.speed, .light])
+        XCTAssertEqual(state?.light, false)
+        XCTAssertEqual(state?.chamber.current, 40)
+        XCTAssertEqual(state?.chamber.target, 45)
+        try await printer.set(.light(true))
+        try await printer.set(.light(false))
+        await assertRejected([.fan(30), .nozzle(0), .bed(0)], on: printer)
+        XCTAssertEqual(try scripts("pin.invalid"), ["SET_PIN PIN=chamber_lamp VALUE=1", "SET_PIN PIN=chamber_lamp VALUE=0"])
+        await printer.disconnect()
+    }
+
+    func testMoonrakerLightChannelsAndPinScaleFromConfig() throws {
+        for (object, config, channels) in [
+            ("led chamber_led", ["white_pin": "test"], "RED=0 GREEN=0 BLUE=0 WHITE=1"),
+            ("neopixel chamber_led", ["color_order": "GRBW"], "RED=0 GREEN=0 BLUE=0 WHITE=1"),
+            ("dotstar chamber_led", ["color_order": "BGR"], "RED=1 GREEN=1 BLUE=1")
+        ] {
+            var objects = try MoonrakerObjects([object, "configfile"])
+            var snapshot = PrinterSnapshot()
+            let colors: [[Double]] = [[0, 0, 0, 0]]
+            objects.read(["configfile": ["settings": [object: config]], object: ["color_data": colors]], into: &snapshot)
+            XCTAssertEqual(snapshot.light, false)
+            XCTAssertEqual(try objects.script(.light(true)), "SET_LED LED=chamber_led \(channels) SYNC=0")
+        }
+        let pin = "output_pin case_lamp"
+        var objects = try MoonrakerObjects([pin, "configfile"])
+        var snapshot = PrinterSnapshot()
+        objects.read(["configfile": ["settings": [pin: ["scale": 255.0]]], pin: ["value": 0.3]], into: &snapshot)
+        XCTAssertEqual(snapshot.light, true)
+        XCTAssertEqual(try objects.script(.light(true)), "SET_PIN PIN=case_lamp VALUE=255.0")
+    }
+
+    func testMoonrakerWithoutLightOrFanIgnoresUnsafeNamesAndUnrelatedSensors() async throws {
+        let printer = try makePrinter(.moonraker, "http://minimal.invalid/prefix")
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        let state = await stream.next()
+        XCTAssertEqual(state?.controls, [.job, .nozzle, .bed])
+        XCTAssertEqual(state?.fans, [])
+        XCTAssertNil(state?.speedPercent)
+        XCTAssertNil(state?.light)
+        XCTAssertNil(state?.chamber.current)
+        XCTAssertNil(state?.nozzleMaximum)
+        XCTAssertNil(state?.bedMaximum)
+        await assertRejected([.light(true), .fan(30), .speed(100), .nozzle(301), .bed(121)], on: printer)
+        XCTAssertEqual(try scripts("minimal.invalid"), [])
+        await printer.disconnect()
+    }
+
+    func testMoonrakerPollsWhileScriptIsBlocked() async throws {
+        let printer = try makePrinter(.moonraker, "http://blocked.invalid/prefix", pollInterval: .milliseconds(50))
+        try await printer.connect()
+        let command = Task { try await printer.set(.fan(40)) }
+        defer { command.cancel() }
+        await fulfillment(of: [StubPrinterHTTP.scriptReceived], timeout: 2)
+        let polled = expectation(description: "Another poll while waiting for the script")
+        let reader = Task {
+            var stream = await printer.states().makeAsyncIterator()
+            _ = await stream.next()
+            if let state = await stream.next() {
+                XCTAssertEqual(state.currentLayer, 8)
+                XCTAssertEqual(state.nozzleMaximum, 325)
+                XCTAssertEqual(state.bedMaximum, 95)
+                polled.fulfill()
+            }
+        }
+        defer { reader.cancel() }
+        await fulfillment(of: [polled], timeout: 2)
+        await assertRejected([.speed(110)], on: printer, expected: .busy)
+        await printer.disconnect()
+        do {
+            try await command.value
+            XCTFail("Disconnected script reported success")
+        } catch { XCTAssertEqual(error as? PrinterConnectionError, .cancelled) }
+    }
+
+    func testOctoPrintToolBedFeedrateAndFallbackLimits() async throws {
+        let printer = try makePrinter(.octoPrint, "http://octocontrols.invalid")
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        let state = await stream.next()
+        XCTAssertEqual(state?.controls, [.job, .nozzle, .bed, .speed])
+        XCTAssertNil(state?.light)
+        XCTAssertEqual(state?.fans, [])
+        XCTAssertNil(state?.speedPercent)
+        for setting in [PrinterSetting.nozzle(300), .bed(120), .speed(125), .nozzle(0), .bed(0)] {
+            try await printer.set(setting)
+        }
+        await assertRejected([.nozzle(301), .bed(121), .nozzle(-1), .bed(-1), .speed(9), .speed(301),
+                              .light(false), .fan(0), .nozzle(220, id: 1), .chamber(45)], on: printer)
+        let requests = StubPrinterHTTP.settings("octocontrols.invalid")
+        XCTAssertEqual(requests.map { $0.0 }, ["tool", "bed", "printhead", "tool", "bed"].map { "/api/printer/" + $0 })
+        let expected = [
+            #"{"command":"target","targets":{"tool0":300}}"#, #"{"command":"target","target":120}"#,
+            #"{"command":"feedrate","factor":125}"#, #"{"command":"target","targets":{"tool0":0}}"#,
+            #"{"command":"target","target":0}"#
+        ]
+        for (request, json) in zip(requests, expected) {
+            let actual = try JSONSerialization.jsonObject(with: request.1) as? NSDictionary
+            XCTAssertEqual(actual, try JSONSerialization.jsonObject(with: Data(json.utf8)) as? NSDictionary)
+        }
+        await printer.disconnect()
+        let disconnected = await stream.next()
+        XCTAssertEqual(disconnected?.controls, [])
+    }
+
+    func testOctoPrintOfflineAndServerRejections() async throws {
+        let offline = try makePrinter(.octoPrint, "http://offline.invalid")
+        try await offline.connect()
+        var stream = await offline.states().makeAsyncIterator()
+        let state = await stream.next()
+        XCTAssertEqual(state?.controls, [])
+        await assertRejected([.nozzle(100), .speed(100), .bed(50)], on: offline)
+        await offline.disconnect()
+        let limited = try makePrinter(.octoPrint, "http://limits.invalid")
+        try await limited.connect()
+        await assertRejected([.speed(250)], on: limited)
+        XCTAssertEqual(StubPrinterHTTP.settings("limits.invalid").count, 1)
+        await limited.disconnect()
+        let rejected = try makePrinter(.moonraker, "http://rejected.invalid/prefix")
+        try await rejected.connect()
+        await assertRejected([.bed(60)], on: rejected)
+        XCTAssertEqual(try scripts("rejected.invalid"), ["SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60"])
+        await rejected.disconnect()
+    }
+
     func testReleasingPrinterFinishesStateStream() async throws {
         var printer: HTTPPrinterConnection? = try makePrinter(.moonraker, "http://moonraker.invalid/prefix")
         let stream = await printer?.states()
@@ -288,11 +538,13 @@ final class HTTPPrinterConnectionTests: XCTestCase, @unchecked Sendable {
         await full.disconnect()
     }
 
-    private func makePrinter(_ kind: HTTPPrinterKind, _ address: String) throws -> HTTPPrinterConnection {
+    private func makePrinter(_ kind: HTTPPrinterKind, _ address: String,
+                             pollInterval: Duration = .seconds(2)) throws -> HTTPPrinterConnection {
         let config = URLSessionConfiguration.ephemeral
+        if address.contains("blocked.invalid") { config.httpMaximumConnectionsPerHost = 1 }
         config.protocolClasses = [StubPrinterHTTP.self]
         return try HTTPPrinterConnection(kind: kind, baseURL: XCTUnwrap(URL(string: address)),
-                                         apiKey: "invented-key", configuration: config)
+                                         apiKey: "invented-key", configuration: config, pollInterval: pollInterval)
     }
 
     private func fixture() throws -> URL {

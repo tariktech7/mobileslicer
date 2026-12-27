@@ -1,5 +1,10 @@
 import Foundation
 
+enum ChamberLamp: String, Sendable {
+    case primary = "chamber_light"
+    case secondary = "chamber_light2"
+}
+
 public struct BambuCommand: Sendable {
     public enum Request: Equatable, Sendable {
         case fullStatus
@@ -65,6 +70,83 @@ public struct BambuCommand: Sendable {
 
     /// Keep one encoder per printer connection to produce successive sequence IDs.
     public mutating func encode(_ request: Request) throws -> Data {
+        try encode(request, lamp: .primary)
+    }
+
+    /// Only commands derived from typed settings can reach the G-code fallback.
+    mutating func encode(setting: PrinterSetting, snapshot: PrinterSnapshot) throws -> (name: String, payload: Data) {
+        guard !snapshot.isLocked else { throw PrinterConnectionError.authorizationRequired }
+        guard let state = snapshot.bambu, snapshot.controls.contains(setting.control) else {
+            throw PrinterConnectionError.commandRejected
+        }
+        let controls = state.controls
+        let name: String
+        var fields: [String: Any] = ["sequence_id": String(nextSequenceID)]
+        switch setting {
+        case .bed(let value):
+            guard value >= 0, Double(value) <= (snapshot.bedMaximum ?? 120) else {
+                throw PrinterConnectionError.commandRejected
+            }
+            if controls.usesBedCommand {
+                name = "set_bed_temp"
+                fields["temp"] = value
+            } else {
+                name = "gcode_line"
+                fields["param"] = "M140 S\(value)\n"
+            }
+        case .nozzle(let value, let id):
+            guard value >= 0, Double(value) <= (snapshot.nozzleMaximum ?? 300) else {
+                throw PrinterConnectionError.commandRejected
+            }
+            if controls.usesExtruders {
+                guard state.nozzles[id] != nil || (state.nozzles.isEmpty && id == 0) else {
+                    throw PrinterConnectionError.commandRejected
+                }
+                name = "set_nozzle_temp"
+                fields["extruder_index"] = id
+                fields["target_temp"] = value
+            } else {
+                guard id == 0 else { throw PrinterConnectionError.commandRejected }
+                name = "gcode_line"
+                fields["param"] = "M104 S\(value)\n"
+            }
+        case .chamber(let value):
+            guard value >= 0, Double(value) <= (snapshot.chamberMaximum ?? 60) else {
+                throw PrinterConnectionError.commandRejected
+            }
+            name = "set_ctt"
+            fields["ctt_val"] = value
+        case .fan(let value, let id):
+            guard (0...100).contains(value), snapshot.fans.contains(where: { $0.id == id }) else {
+                throw PrinterConnectionError.commandRejected
+            }
+            if controls.usesAirduct {
+                guard value.isMultiple(of: 10), value <= (controls.fanLimits[id] ?? 100) else {
+                    throw PrinterConnectionError.commandRejected
+                }
+                name = "set_fan"
+                fields["fan_index"] = id
+                fields["speed"] = value
+            } else {
+                name = "gcode_line"
+                fields["param"] = "M106 P\(id) S\(value * 255 / 100)\n"
+            }
+        case .speed(let value):
+            guard let index = BambuControls.speeds.firstIndex(of: value) else {
+                throw PrinterConnectionError.commandRejected
+            }
+            name = "print_speed"
+            fields["param"] = String(index + 1)
+        case .light:
+            throw PrinterConnectionError.commandRejected
+        }
+        fields["command"] = name
+        let payload = try JSONSerialization.data(withJSONObject: ["print": fields], options: .sortedKeys)
+        nextSequenceID &+= 1
+        return (name, payload)
+    }
+
+    mutating func encode(_ request: Request, lamp: ChamberLamp) throws -> Data {
         let sequence = String(nextSequenceID)
         let group: String
         var command: [String: Any] = ["sequence_id": sequence]
@@ -85,7 +167,7 @@ public struct BambuCommand: Sendable {
         case .chamberLight(let on):
             group = "system"
             command["command"] = "ledctrl"
-            command["led_node"] = "chamber_light"
+            command["led_node"] = lamp.rawValue
             command["led_mode"] = on ? "on" : "off"
             command["led_on_time"] = 500
             command["led_off_time"] = 500

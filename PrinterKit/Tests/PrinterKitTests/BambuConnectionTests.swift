@@ -84,6 +84,30 @@ private actor MemoryByteTransport: ByteTransport {
     }
 
     func writeCount() -> Int { writes.count }
+
+    func publishedPayloads() throws -> [Data] {
+        var decoder = MQTTCodec.Decoder()
+        return try writes.flatMap { try decoder.feed($0) }.compactMap { packet in
+            guard case .publish(_, let payload, _, _, _) = packet else { return nil }
+            return payload
+        }
+    }
+
+    func report(_ json: String) throws {
+        feed(try MQTTCodec.encode(.publish(topic: "device/TEST01/report", payload: Data(json.utf8))))
+    }
+
+    func lightCommands() throws -> [String] {
+        var decoder = MQTTCodec.Decoder()
+        return try writes.flatMap { try decoder.feed($0) }.compactMap { packet in
+            guard case .publish(_, let data, _, _, _) = packet,
+                  let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let command = envelope["system"] as? [String: Any], command["command"] as? String == "ledctrl",
+                  let sequence = command["sequence_id"] as? String, let lamp = command["led_node"] as? String,
+                  let mode = command["led_mode"] as? String else { return nil }
+            return "\(sequence):\(lamp):\(mode)"
+        }
+    }
     func isReading() -> Bool { reader != nil }
     func suspendNextWrite() { suspendAt = writes.count + 1 }
     func isWriting() -> Bool { writer != nil }
@@ -105,6 +129,193 @@ private final class TransportQueue: @unchecked Sendable {
 }
 
 final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
+    private let h2d = """
+    {"print":{"command":"push_status","msg":0,"fun":"8000000000","gcode_state":"RUNNING",
+    "nozzle_temp_range":[0,350],"bed_temp_range":[0,115],"bed_temperature_limit":90,
+    "bed_temper":57,"bed_target_temper":60,"support_chamber_temp_edit":true,
+    "support_chamber_temp_edit_range":[0,65],"spd_lvl":2,"spd_mag":124,
+    "lights_report":[{"node":"chamber_light","mode":"off"},{"node":"chamber_light2","mode":"on"}],
+    "device":{"extruder":{"info":[{"id":0,"temp":14418134},{"id":1,"temp":15073502}]},
+    "ctc":{"info":{"temp":3932201}},"airduct":{"parts":[
+    {"id":17,"state":306,"range":6553600},{"id":34,"state":30,"range":5242880},
+    {"id":51,"state":0,"range":6553600},{"id":65,"state":100,"range":6553600}]}}}}
+    """
+
+    private func checkSetting(_ setting: PrinterSetting, _ expected: String, on printer: BambuConnection,
+                              session: MemoryByteTransport, rejection: PrinterConnectionError? = nil) async throws {
+        let count = try await session.publishedPayloads().count
+        let task = Task { try await printer.set(setting) }
+        defer { task.cancel() }
+        try await waitUntil { try await session.publishedPayloads().count > count }
+        let messages = try await session.publishedPayloads()
+        XCTAssertEqual(messages.count, count + 1)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: messages[count]) as? [String: Any])
+        XCTAssertEqual(Set(envelope.keys), ["print"])
+        var fields = try XCTUnwrap(envelope["print"] as? [String: Any])
+        let sequence = try XCTUnwrap(fields.removeValue(forKey: "sequence_id") as? String)
+        XCTAssertEqual(sequence, String(count + 1))
+        let actual = fields as NSDictionary
+        let wanted = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSDictionary)
+        XCTAssertEqual(actual, wanted)
+        let name = try XCTUnwrap(fields["command"] as? String)
+        let result = rejection == nil ? "success" : "fail"
+        let reason = rejection == .authorizationRequired ? "permission denied" : "invalid value"
+        try await session.report(#"{"print":{"command":"\#(name)","sequence_id":"\#(sequence)","result":"\#(result)","reason":"\#(reason)"}}"#)
+        do {
+            try await task.value
+            XCTAssertNil(rejection)
+        } catch {
+            guard let rejection else { throw error }
+            XCTAssertEqual(error as? PrinterConnectionError, rejection)
+        }
+    }
+
+    private func checkBlocked(_ settings: [PrinterSetting], on printer: BambuConnection, session: MemoryByteTransport,
+                              expected: PrinterConnectionError = .commandRejected) async throws {
+        let count = await session.writeCount()
+        for setting in settings {
+            do {
+                try await printer.set(setting)
+                XCTFail("Accepted \(setting)")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, expected, "\(setting)") }
+        }
+        let after = await session.writeCount()
+        XCTAssertEqual(after, count)
+    }
+
+    func testOpenH2DIndexedNozzlesChamberAirductAndSpeed() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        _ = await stream.next()
+        try await session.report(h2d)
+        let live = await stream.next()
+        XCTAssertEqual(live?.controls, [.job, .light, .bed, .nozzle, .chamber, .fan, .speed])
+        XCTAssertEqual(live?.isLocked, false)
+        XCTAssertEqual(live?.bambu?.nozzles[0]?.temperature.target, 220)
+        XCTAssertEqual(live?.bambu?.nozzles[1]?.temperature.target, 230)
+        XCTAssertEqual(live?.nozzleMaximum, 350)
+        XCTAssertEqual(live?.bedMaximum, 115)
+        XCTAssertEqual(live?.chamberMaximum, 65)
+        XCTAssertEqual(live?.chamber.current, 41)
+        XCTAssertEqual(live?.chamber.target, 60)
+        XCTAssertEqual(live?.speedChoices, [50, 100, 124, 166])
+        XCTAssertEqual(live?.speedPercent, 124)
+        XCTAssertEqual(live?.fans, [PrinterFan(id: 1, kind: .part, percent: 50),
+                                   PrinterFan(id: 2, kind: .auxiliary, percent: 30),
+                                   PrinterFan(id: 3, kind: .chamber, percent: 0)])
+        try await checkBlocked([.nozzle(351), .nozzle(190, id: 2), .nozzle(-1), .bed(116), .bed(-1),
+                                .chamber(66), .chamber(-1), .fan(90, id: 2), .fan(45, id: 1), .fan(0, id: 4),
+                                .fan(-1, id: 1), .fan(110, id: 3), .speed(150)], on: printer, session: session)
+        try await checkSetting(.bed(115), #"{"command":"set_bed_temp","temp":115}"#, on: printer, session: session)
+        try await checkSetting(.nozzle(350), #"{"command":"set_nozzle_temp","extruder_index":0,"target_temp":350}"#,
+                               on: printer, session: session)
+        try await checkSetting(.nozzle(0, id: 1), #"{"command":"set_nozzle_temp","extruder_index":1,"target_temp":0}"#,
+                               on: printer, session: session)
+        try await checkSetting(.chamber(65), #"{"command":"set_ctt","ctt_val":65}"#, on: printer, session: session)
+        try await checkSetting(.fan(80, id: 2), #"{"command":"set_fan","fan_index":2,"speed":80}"#,
+                               on: printer, session: session)
+        for (index, percent) in [50, 100, 124, 166].enumerated() {
+            try await checkSetting(.speed(percent), #"{"command":"print_speed","param":"\#(index + 1)"}"#,
+                                   on: printer, session: session)
+        }
+        try await session.report(#"{"print":{"command":"push_status","msg":1,"spd_lvl":4,"device":{"airduct":{"parts":[{"id":34,"state":80}]}}}}"#)
+        let delta = await stream.next()
+        XCTAssertEqual(delta?.fans.map(\.percent), [50, 80, 0])
+        XCTAssertEqual(delta?.speedPercent, 166)
+        XCTAssertEqual(delta?.controls, live?.controls)
+        try await checkBlocked([.fan(90, id: 2)], on: printer, session: session)
+        await printer.disconnect()
+    }
+
+    func testLegacyPrinterWithoutFunUsesOnlyReportedHardwareAndFixedGCodes() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        _ = await stream.next()
+        try await session.report(#"{"print":{"command":"push_status","msg":1,"nozzle_temper":21,"bed_temper":20,"spd_lvl":1}}"#)
+        let incomplete = await stream.next()
+        XCTAssertEqual(incomplete?.controls, [])
+        try await checkBlocked([.bed(60), .nozzle(200), .speed(50)], on: printer, session: session)
+        try await session.report(#"{"print":{"command":"push_status","gcode_state":"IDLE","nozzle_temper":25,"bed_temper":23,"chamber_temper":29,"bed_temperature_limit":100,"cooling_fan_speed":"15","big_fan1_speed":6,"big_fan2_speed":"0","spd_lvl":1}}"#)
+        let legacy = await stream.next()
+        XCTAssertNil(legacy?.bambu?.requiresSignedCommands)
+        XCTAssertEqual(legacy?.controls, [.job, .bed, .nozzle, .fan, .speed])
+        XCTAssertEqual(legacy?.fans.map(\.percent), [100, 40, 0])
+        XCTAssertEqual(legacy?.speedPercent, 50)
+        XCTAssertEqual(legacy?.bedMaximum, 100)
+        XCTAssertNil(legacy?.nozzleMaximum)
+        try await checkBlocked([.light(true), .chamber(45), .nozzle(301), .nozzle(220, id: 1), .bed(101),
+                                .fan(50, id: 0), .fan(50, id: 4), .speed(101)], on: printer, session: session)
+        try await checkSetting(.bed(60), #"{"command":"gcode_line","param":"M140 S60\n"}"#, on: printer, session: session)
+        try await checkSetting(.nozzle(220), #"{"command":"gcode_line","param":"M104 S220\n"}"#, on: printer, session: session)
+        try await checkSetting(.fan(100, id: 1), #"{"command":"gcode_line","param":"M106 P1 S255\n"}"#, on: printer, session: session)
+        try await checkSetting(.fan(50, id: 2), #"{"command":"gcode_line","param":"M106 P2 S127\n"}"#, on: printer, session: session)
+        try await checkSetting(.fan(0, id: 3), #"{"command":"gcode_line","param":"M106 P3 S0\n"}"#, on: printer, session: session)
+        try await session.report(#"{"print":{"command":"push_status","fan_gear":16744499,"cooling_fan_speed":0}}"#)
+        let packed = await stream.next()
+        XCTAssertEqual(packed?.fans.map(\.percent), [20, 50, 100])
+        await printer.disconnect()
+    }
+
+    func testFreshBaselineDropsOldControlsAndRespectsZeroAndFallbackLimits() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        _ = await stream.next()
+        try await session.report(h2d)
+        let original = await stream.next()
+        XCTAssertEqual(original?.fans.count, 3)
+        try await session.report(#"{"print":{"command":"push_status","msg":0,"nozzle_temper":30,"bed_temper":20,"nozzle_temp_range":[0,0],"support_chamber_temp_edit":true,"chamber_temper":25}}"#)
+        let fresh = await stream.next()
+        XCTAssertEqual(fresh?.controls, [.job, .bed, .nozzle, .chamber])
+        XCTAssertNil(fresh?.light)
+        XCTAssertEqual(fresh?.fans, [])
+        XCTAssertEqual(fresh?.nozzleMaximum, 0)
+        XCTAssertNil(fresh?.bedMaximum)
+        XCTAssertNil(fresh?.chamberMaximum)
+        try await checkBlocked([.nozzle(1), .bed(121), .chamber(61), .light(true), .fan(20, id: 1), .speed(100)],
+                               on: printer, session: session)
+        try await checkSetting(.chamber(60), #"{"command":"set_ctt","ctt_val":60}"#, on: printer, session: session)
+        await printer.disconnect()
+    }
+
+    func testLockedH2DModeChangesAndPrinterRejections() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        _ = await stream.next()
+        try await session.report(h2d.replacingOccurrences(of: "8000000000", with: "8020000000"))
+        let locked = await stream.next()
+        XCTAssertEqual(locked?.isLocked, true)
+        XCTAssertEqual(locked?.controls, [.light])
+        XCTAssertEqual(locked?.fans.count, 3)
+        let settings: [PrinterSetting] = [.bed(60), .nozzle(220, id: 1), .fan(50, id: 1), .speed(100), .chamber(45)]
+        try await checkBlocked(settings, on: printer, session: session, expected: .authorizationRequired)
+        try await session.report(#"{"print":{"command":"push_status","msg":1,"fun":"8000000000"}}"#)
+        let open = await stream.next()
+        XCTAssertEqual(open?.isLocked, false)
+        XCTAssertEqual(open?.controls, [.light, .job, .nozzle, .bed, .chamber, .fan, .speed])
+        try await checkSetting(.bed(60), #"{"command":"set_bed_temp","temp":60}"#, on: printer,
+                               session: session, rejection: .commandRejected)
+        try await checkSetting(.chamber(0), #"{"command":"set_ctt","ctt_val":0}"#, on: printer,
+                               session: session, rejection: .authorizationRequired)
+        try await session.report(#"{"print":{"command":"push_status","msg":1,"support_chamber_temp_edit":false}}"#)
+        let noChamber = await stream.next()
+        XCTAssertEqual(noChamber?.controls.contains(.chamber), false)
+        try await checkBlocked([.chamber(45)], on: printer, session: session)
+        try await session.report(#"{"print":{"command":"push_status","msg":1,"fun":"8020000000"}}"#)
+        let relocked = await stream.next()
+        XCTAssertEqual(relocked?.controls, [.light])
+        XCTAssertEqual(relocked?.isLocked, true)
+        try await checkBlocked(settings, on: printer, session: session, expected: .authorizationRequired)
+        await printer.disconnect()
+    }
+
     func testReconnectRequiresNewReportBeforePublishingTelemetry() async throws {
         let first = try mqtt()
         let second = try mqtt()
@@ -138,7 +349,155 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
         await printer.disconnect()
     }
 
-    func testSignatureRequirementBlocksAllControlCommandsButAllowsUpload() async throws {
+    func testSignedH2DLampsUseSeparateConfirmationsAndKeepPartialReports() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        try await session.report(#"{"print":{"command":"push_status","fun":"20000000","layer_num":8,"total_layer_num":"96","lights_report":[{"node":"chamber_light","mode":"off"},{"node":"chamber_light2","mode":"on"},{"node":"chamber_light3","mode":"on"}]}}"#)
+        try await waitUntil {
+            var stream = await printer.states().makeAsyncIterator()
+            return await stream.next()?.light == true
+        }
+        var stream = await printer.states().makeAsyncIterator()
+        let snapshot = await stream.next()
+        XCTAssertEqual(snapshot?.controls, [.light])
+        XCTAssertEqual(snapshot?.currentLayer, 8)
+        XCTAssertEqual(snapshot?.totalLayers, 96)
+        XCTAssertEqual(snapshot?.fans, [])
+        XCTAssertNil(snapshot?.speedPercent)
+        let connection: any PrinterConnection = printer
+        let change = Task { try await connection.set(.light(false)) }
+        defer { change.cancel() }
+        try await waitUntil { try await session.lightCommands().count == 2 }
+        let commands = try await session.lightCommands()
+        XCTAssertEqual(commands, ["2:chamber_light:off", "3:chamber_light2:off"])
+        try await session.report(#"{"system":{"command":"ledctrl","sequence_id":"2","result":"success"}}"#)
+        try await session.report(#"{"print":{"command":"push_status","lights_report":[{"node":"chamber_light2","mode":"off"}]}}"#)
+        try await change.value
+        let off = await stream.next()
+        XCTAssertEqual(off?.light, false)
+        XCTAssertEqual(off?.controls, [.light])
+        try await session.report(#"{"print":{"command":"push_status","fun":"0"}}"#)
+        let unsigned = await stream.next()
+        XCTAssertEqual(unsigned?.controls, [.light, .job])
+        await printer.disconnect()
+        let disconnected = await stream.next()
+        XCTAssertEqual(disconnected?.controls, [])
+    }
+
+    func testLightRejectsWrongConfirmationAndPropagatesDenial() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        try await session.report(#"{"print":{"command":"push_status","lights_report":[{"node":"chamber_light2","mode":"off"}]}}"#)
+        try await waitUntil {
+            var stream = await printer.states().makeAsyncIterator()
+            return await stream.next()?.controls == [.light]
+        }
+        for (sequence, reason, expected) in [(2, "permission denied", PrinterConnectionError.authorizationRequired),
+                                             (3, "invalid mode", .commandRejected)] {
+            let change = Task { try await printer.set(.light(true)) }
+            defer { change.cancel() }
+            try await waitUntil { try await session.lightCommands().count == sequence - 1 }
+            try await session.report(#"{"system":{"command":"ledctrl","sequence_id":99,"result":"success"}}"#)
+            try await session.report(#"{"print":{"command":"push_status","lights_report":[{"node":"chamber_light2","mode":"off"}]}}"#)
+            try await session.report(#"{"system":{"command":"ledctrl","sequence_id":\#(sequence),"result":"fail","reason":"\#(reason)"}}"#)
+            do {
+                try await change.value
+                XCTFail("Ignored rejection")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, expected) }
+        }
+        let commands = try await session.lightCommands()
+        XCTAssertEqual(commands, ["2:chamber_light2:on", "3:chamber_light2:on"])
+        await printer.disconnect()
+    }
+
+    func testBambuWithoutLampRejectsUnsupportedSettingsAndClearsControlsOnReconnect() async throws {
+        let first = try mqtt()
+        let second = try mqtt()
+        let printer = makePrinter([8883: [first, second]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        let initial = await stream.next()
+        XCTAssertEqual(initial?.controls, [])
+        try await first.report(#"{"print":{"command":"push_status","fun":"0","lights_report":[{"node":"other_light","mode":"on"}]}}"#)
+        let snapshot = await stream.next()
+        XCTAssertEqual(snapshot?.controls, [.job])
+        XCTAssertNil(snapshot?.light)
+        for setting in [PrinterSetting.light(true), .fan(50), .speed(120), .nozzle(200), .bed(50)] {
+            do {
+                try await printer.set(setting)
+                XCTFail("Unsupported setting")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, .commandRejected) }
+        }
+        let sent = try await first.capturedCommands()
+        XCTAssertEqual(sent, ["pushall"])
+        await first.close()
+        let next = await stream.next()
+        XCTAssertEqual(next?.controls, [])
+        try await waitUntil { await second.isReading() }
+        try await second.report(#"{"print":{"command":"push_status","bed_temper":30}}"#)
+        try await waitUntil {
+            var snapshots = await printer.states().makeAsyncIterator()
+            return await snapshots.next()?.bed.current == 30
+        }
+        var updates = await printer.states().makeAsyncIterator()
+        let fresh = await updates.next()
+        XCTAssertEqual(fresh?.controls, [])
+        XCTAssertNil(fresh?.bambu?.requiresSignedCommands)
+        await printer.disconnect()
+    }
+
+    func testOneLampReportCannotConfirmBothAndRemainingLampCanReject() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        try await session.report(#"{"print":{"command":"push_status","fun":"20000000","lights_report":[{"node":"chamber_light","mode":"flashing"},{"node":"chamber_light2","mode":"on"}]}}"#)
+        try await waitUntil {
+            var snapshots = await printer.states().makeAsyncIterator()
+            return await snapshots.next()?.light == true
+        }
+        let change = Task { try await printer.set(.light(false)) }
+        defer { change.cancel() }
+        try await waitUntil { try await session.lightCommands().count == 2 }
+        try await session.report(#"{"print":{"command":"push_status","lights_report":[{"node":"chamber_light","mode":"off"}]}}"#)
+        try await session.report(#"{"system":{"command":"ledctrl","sequence_id":"3","result":"fail","reason":"permission denied"}}"#)
+        do {
+            try await change.value
+            XCTFail("Missing confirmation for the second lamp")
+        } catch { XCTAssertEqual(error as? PrinterConnectionError, .authorizationRequired) }
+        var snapshots = await printer.states().makeAsyncIterator()
+        let state = await snapshots.next()
+        XCTAssertEqual(state?.light, true)
+        await printer.disconnect()
+    }
+
+    func testUnsignedJobCommandsAfterExplicitPermission() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        try await session.report(#"{"print":{"command":"push_status","fun":"0"}}"#)
+        try await waitUntil {
+            var snapshots = await printer.states().makeAsyncIterator()
+            return await snapshots.next()?.controls == [.job]
+        }
+        for (index, action) in ["pause", "resume", "stop"].enumerated() {
+            let task = Task {
+                switch action {
+                case "pause": try await printer.pause()
+                case "resume": try await printer.resume()
+                default: try await printer.stop()
+                }
+            }
+            defer { task.cancel() }
+            try await waitUntil { try await session.capturedCommands().last == action }
+            try await session.report(#"{"print":{"command":"\#(action)","sequence_id":"\#(index + 2)","result":"success"}}"#)
+            try await task.value
+        }
+        await printer.disconnect()
+    }
+
+    func testSignatureRequirementBlocksJobCommandsButAllowsUpload() async throws {
         let session = try mqtt()
         let printer = makePrinter([8883: [session], 990: [ftpControl(complete: true)], 50010: [MemoryByteTransport()]])
         try await withFixture { file in
@@ -155,7 +514,6 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
                 { try await printer.pause() },
                 { try await printer.resume() },
                 { try await printer.stop() },
-                { try await printer.setChamberLight(true) },
             ]
             for command in commands {
                 do {

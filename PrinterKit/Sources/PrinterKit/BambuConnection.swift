@@ -122,6 +122,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
     private var uploadTask: Task<String, any Error>?
     private var uploads: [String: (source: String, receipt: PrinterUpload)] = [:]
     private var pending: PendingCommand?
+    private var lamps: [ChamberLamp: Bool] = [:]
 
     public enum UploadedFileLocation: Equatable, Sendable {
         case sdCard, ftp
@@ -131,6 +132,9 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         let id: String
         let name: String
         let start: Bool
+        let lightTarget: Bool?
+        var outstanding: [String: ChamberLamp]
+        var sent: Set<ChamberLamp> = []
         let continuation: CheckedContinuation<Void, any Error>
         let timeout: Task<Void, Never>
         let sender: Task<Void, Never>
@@ -281,11 +285,32 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
     public func pause() async throws { try await request(.pause, name: "pause") }
     public func resume() async throws { try await request(.resume, name: "resume") }
     public func stop() async throws { try await request(.stop, name: "stop") }
-    public func setChamberLight(_ on: Bool) async throws { try await request(.chamberLight(on), name: "ledctrl") }
+    public func set(_ setting: PrinterSetting) async throws {
+        if case .light(let on) = setting { return try await setChamberLight(on) }
+        guard let session, statesFeed.snapshot.link == .connected else { throw PrinterConnectionError.unreachable }
+        guard !statesFeed.snapshot.isLocked else { throw PrinterConnectionError.authorizationRequired }
+        guard pending == nil else { throw PrinterConnectionError.busy }
+        guard !Task.isCancelled else { throw PrinterConnectionError.cancelled }
+        let id = String(command.nextSequenceID)
+        let message = try command.encode(setting: setting, snapshot: statesFeed.snapshot)
+        try await submit(id: id, name: message.name, session: session, payloads: [(id, message.payload)],
+                         timeoutSeconds: 8)
+    }
+
+    public func setChamberLight(_ on: Bool) async throws {
+        try await request(.chamberLight(on), name: "ledctrl")
+    }
 
     private func request(_ request: BambuCommand.Request, name: String, upload: PrinterUpload? = nil) async throws {
-        guard bambu.requiresSignedCommands != true else { throw PrinterConnectionError.authorizationRequired }
         guard let session, statesFeed.snapshot.link == .connected else { throw PrinterConnectionError.unreachable }
+        let lightTarget: Bool?
+        if case .chamberLight(let on) = request {
+            guard !lamps.isEmpty else { throw PrinterConnectionError.commandRejected }
+            lightTarget = on
+        } else {
+            guard bambu.requiresSignedCommands != true else { throw PrinterConnectionError.authorizationRequired }
+            lightTarget = nil
+        }
         guard pending == nil else { throw PrinterConnectionError.busy }
         guard !Task.isCancelled else { throw PrinterConnectionError.cancelled }
         let start = upload != nil
@@ -294,23 +319,42 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
             guard uploads[upload.path.lowercased()]?.receipt == upload else { throw PrinterConnectionError.uploadNotConfirmed }
         }
         let id = String(command.nextSequenceID)
-        let payload: Data
-        do { payload = try command.encode(request) }
-        catch { throw PrinterConnectionError.invalidFile }
+        var outstanding: [String: ChamberLamp] = [:]
+        let payloads: [(String, Data)]
+        do {
+            if lightTarget != nil {
+                payloads = try lamps.keys.sorted { $0.rawValue < $1.rawValue }.map { lamp in
+                    let sequence = String(command.nextSequenceID)
+                    outstanding[sequence] = lamp
+                    return (sequence, try command.encode(request, lamp: lamp))
+                }
+            } else {
+                payloads = [(id, try command.encode(request))]
+            }
+        } catch { throw PrinterConnectionError.invalidFile }
         // Consume before the first suspension. A lost reply can still mean the job started.
         if let upload { uploads.removeValue(forKey: upload.path.lowercased()) }
+        try await submit(id: id, name: name, session: session, payloads: payloads,
+                         timeoutSeconds: lightTarget == nil ? 12 : 8, start: start,
+                         lightTarget: lightTarget, outstanding: outstanding)
+    }
+
+    private func submit(id: String, name: String, session: BambuMQTTSession, payloads: [(String, Data)],
+                        timeoutSeconds: Int, start: Bool = false, lightTarget: Bool? = nil,
+                        outstanding: [String: ChamberLamp] = [:]) async throws {
         let serial = self.serial
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 let timeout = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(12)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(timeoutSeconds)) } catch { return }
                     await self?.complete(id: id, error: start ? .printStartUnconfirmed : .unreachable)
                 }
                 let sender = Task<Void, Never> { [weak self] in
-                    await self?.sendPending(id: id, payload: payload, session: session, serial: serial, start: start)
+                    await self?.sendPending(id: id, payloads: payloads, session: session, serial: serial, start: start)
                 }
-                pending = PendingCommand(id: id, name: name, start: start, continuation: continuation,
+                pending = PendingCommand(id: id, name: name, start: start, lightTarget: lightTarget,
+                                         outstanding: outstanding, continuation: continuation,
                                          timeout: timeout, sender: sender)
                 if Task.isCancelled { cancelCommand(id: id) }
             }
@@ -319,11 +363,25 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         }
     }
 
-    private func sendPending(id: String, payload: Data, session: BambuMQTTSession,
+    private func sendPending(id: String, payloads: [(String, Data)], session: BambuMQTTSession,
                              serial: String, start: Bool) async {
-        guard pending?.id == id, self.session === session else { return }
-        do { try await session.publish(payload, serial: serial, acknowledge: true) }
-        catch { complete(id: id, error: start ? .printStartUnconfirmed : .network(error)) }
+        do {
+            for (sequence, payload) in payloads {
+                guard pending?.id == id, self.session === session else { return }
+                if pending?.lightTarget == nil, bambu.requiresSignedCommands == true {
+                    complete(id: id, error: .authorizationRequired)
+                    return
+                }
+                if let lamp = pending?.outstanding[sequence] { pending?.sent.insert(lamp) }
+                try await session.publish(payload, serial: serial, acknowledge: true)
+            }
+        } catch { complete(id: id, error: start ? .printStartUnconfirmed : .network(error)) }
+    }
+
+    private func confirmLamp(sequence: String) {
+        guard let lamp = pending?.outstanding[sequence], pending?.sent.contains(lamp) == true else { return }
+        pending?.outstanding.removeValue(forKey: sequence)
+        if let pending, pending.outstanding.isEmpty { complete(id: pending.id, error: nil) }
     }
 
     private func cancelCommand(id: String) {
@@ -361,6 +419,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
             try await candidate.publish(payload, serial: serial, acknowledge: false)
             guard generation == id, !Task.isCancelled else { throw PrinterConnectionError.cancelled }
             bambu.beginSession()
+            lamps.removeAll()
             statesFeed.snapshot = PrinterSnapshot()
             setLink(.connected)
             watch(candidate, id: id)
@@ -436,18 +495,35 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
 
     private func apply(_ data: Data, id: UUID) {
         guard generation == id else { return }
-        if !reportedCapabilities.contains([.camera, .light]),
-           let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let report = envelope["print"] as? [String: Any], report["command"] as? String == "push_status" {
+        guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let report = envelope["print"] as? [String: Any], report["command"] as? String == "push_status" {
             if let camera = report["ipcam"] as? [String: Any], !camera.isEmpty { reportedCapabilities.insert(.camera) }
-            if let lamps = report["lights_report"] as? [[String: Any]],
-               lamps.contains(where: { ($0["node"] as? String)?.hasPrefix("chamber_light") == true }) {
-                reportedCapabilities.insert(.light)
+            if report["msg"] as? Int == 0 || report["msg"] as? String == "0" {
+                lamps.removeAll()
+                statesFeed.snapshot.light = nil
             }
-        }
-        if (try? bambu.apply(report: data)) == true {
+            var updates: [ChamberLamp: Bool] = [:]
+            for case let entry as [String: Any] in report["lights_report"] as? [Any] ?? [] {
+                guard let node = entry["node"] as? String, let lamp = ChamberLamp(rawValue: node),
+                      let mode = entry["mode"] as? String, ["on", "off", "flashing"].contains(mode) else { continue }
+                updates[lamp] = mode != "off"
+            }
+            if !updates.isEmpty {
+                reportedCapabilities.insert(.light)
+                lamps.merge(updates) { _, value in value }
+                statesFeed.snapshot.light = lamps.values.contains(true)
+                // Only fresh reports for lamps already sent can acknowledge a command.
+                if let command = pending, let target = command.lightTarget {
+                    for (sequence, lamp) in command.outstanding where updates[lamp] == target {
+                        confirmLamp(sequence: sequence)
+                    }
+                }
+            }
+            guard (try? bambu.apply(report: data)) == true || !updates.isEmpty else { return }
             statesFeed.snapshot.bambu = bambu
             statesFeed.snapshot.status = bambu.printStatus
+            statesFeed.snapshot.currentLayer = bambu.currentLayer
+            statesFeed.snapshot.totalLayers = bambu.totalLayers
             statesFeed.snapshot.progressPercent = bambu.progressPercent.map(Double.init)
             statesFeed.snapshot.remainingSeconds = bambu.remainingMinutes.flatMap {
                 let (seconds, overflow) = $0.multipliedReportingOverflow(by: 60)
@@ -456,15 +532,20 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
             statesFeed.snapshot.nozzle = .init(current: bambu.nozzle.current, target: bambu.nozzle.target)
             statesFeed.snapshot.bed = .init(current: bambu.bed.current, target: bambu.bed.target)
             statesFeed.snapshot.chamber = .init(current: bambu.chamber.current, target: bambu.chamber.target)
+            bambu.controls.fill(&statesFeed.snapshot)
             statesFeed.publish()
             return
         }
 
-        guard let pending, let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let pending,
               let response = envelope[pending.name == "ledctrl" ? "system" : "print"] as? [String: Any],
               response["command"] as? String == pending.name else { return }
         let sequence = response["sequence_id"] as? String ?? (response["sequence_id"] as? Int).map(String.init)
-        guard sequence == pending.id, let result = (response["result"] as? String)?.lowercased() else { return }
+        guard let sequence, let result = (response["result"] as? String)?.lowercased() else { return }
+        if pending.lightTarget != nil {
+            guard let lamp = pending.outstanding[sequence], pending.sent.contains(lamp) else { return }
+            if result == "success" { confirmLamp(sequence: sequence); return }
+        } else if sequence != pending.id { return }
         if result == "success" {
             complete(id: pending.id, error: nil)
         } else {
@@ -476,6 +557,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
 
     private func setLink(_ link: PrinterSnapshot.Link) {
         if link != .connected {
+            statesFeed.snapshot.controls.removeAll()
             uploads.removeAll()
             uploadTask?.cancel()
         }
