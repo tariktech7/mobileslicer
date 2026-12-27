@@ -18,6 +18,16 @@ public struct ToolpathPreview: Decodable, Sendable {
         }
         public let viewTypes: [ViewType]
         public let sections: [Section]
+
+        /// The value of every colour, highest first. Views like filament or line type have a table instead.
+        public var scale: (title: String, rows: [Section.Row])? {
+            for (index, section) in sections.enumerated().dropFirst() {
+                guard let title = sections[index - 1].title, let rows = section.rows, !rows.isEmpty,
+                      rows.allSatisfy({ $0.toggle == nil && ($0.color?.count ?? 0) >= 3 }) else { continue }
+                return (title, rows)
+            }
+            return nil
+        }
     }
 
     public let loaded: Bool

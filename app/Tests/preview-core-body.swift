@@ -224,6 +224,42 @@
             let lines = gl.shot("2-linientyp")
             step("Filamentfarben: blau \(count(sliced, blue)), grün \(count(sliced, green)), orange \(count(sliced, orange)); Linientyp: blau \(count(lines, blue)), orange \(count(lines, orange))")
             guard count(sliced, blue) > 500, count(sliced, green) > 500, count(sliced, orange) < 200, count(lines, orange) > 500 else { fail("Farben der Vorschau") }
+            /// Number of clearly different colours, brightness aside. The bed is grey and does not count.
+            func hues(_ px: [UInt8]) -> Int {
+                var found: [Int: Int] = [:]
+                for i in stride(from: 0, to: px.count, by: 4) {
+                    let (r, g, b) = (Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))
+                    let high = max(r, g, b), spread = high - min(r, g, b)
+                    guard spread > 60 else { continue }
+                    let hue = high == r ? (g - b) / spread : high == g ? 2 + (b - r) / spread : 4 + (r - g) / spread
+                    found[Int((hue * 2).rounded()), default: 0] += 1
+                }
+                return found.values.filter { $0 > 100 }.count
+            }
+            // Every view: what it draws and what its legend says.
+            final class Last: @unchecked Sendable { var data = Data() }
+            let last = Last()
+            let recording = LinuxOrcaTransport.record
+            LinuxOrcaTransport.record = { kind, args, data in
+                if kind == "event:preview" { last.data = data }
+                recording?(kind, args, data)
+            }
+            for id in 1..<16 where id != 13 {
+                "{\"view_type\":\(id)}".withCString { orca_preview_set($0) }
+                _ = orca_gl_draw(); usleep(300_000)
+                let picture = gl.shot("v\(id)")
+                let info = try ToolpathPreview.decode(last.data)
+                let name = info.legend?.viewTypes.first { $0.id == id }?.name ?? "-"
+                let scale = (info.legend?.scale?.rows ?? []).map { $0.cols.first ?? "" }
+                guard info.viewType == id, name != "-", id == 2 || differing(sliced, picture) > 500 else { fail("Ansicht \(id)") }
+                guard id <= 2 || !scale.isEmpty, !scale.contains(where: { $0.contains("inf") || $0.contains("nan") }) else { fail("Skala der Ansicht \(id): \(scale)") }
+                // The start G-code purges high above the bed and heats for minutes, neither belongs on the scale.
+                if id == 5 { guard let top = Double(scale[0]), top < 1 else { fail("Schichthöhe bis \(scale[0])") } }
+                if id == 9 { guard hues(picture) > 2 else { fail("Schichtdauer einfarbig") } }
+                if id == 2 { guard info.legend?.viewTypes.contains(where: { $0.id == 13 || $0.id == 0 }) == false else { fail("Ansichten ohne Inhalt: \(info.legend?.viewTypes.map(\.id) ?? [])") } }
+                step("ANSICHT \(id) \(name) [\(info.viewType ?? -1)] anders als Filament: \(differing(sliced, picture)) | \(scale.joined(separator: "; "))")
+            }
+            LinuxOrcaTransport.record = recording
             "{\"view_type\":2}".withCString { orca_preview_set($0) }
             _ = orca_gl_draw(); usleep(300_000)
         }

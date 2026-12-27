@@ -1,3 +1,65 @@
+--- a/src/Layers.hpp
++++ b/src/Layers.hpp
+@@ -27,10 +27,16 @@
+ 
+     std::vector<float> get_times(ETimeMode mode) const;
+     std::vector<float> get_zs() const;
++    // MobileSlicer: heating and purging count to the first layer. Minutes of it would leave all other layers one color.
++    void ms_add_not_printing(std::size_t layer_id, const std::array<float, TIME_MODES_COUNT>& times) {
++        if (layer_id < m_items.size())
++            for (std::size_t i = 0; i < TIME_MODES_COUNT; ++i) m_items[layer_id].not_printing[i] += times[i];
++    }
+     
++    // MobileSlicer: without the printer's start and end G-code, see ms_set_not_printing()
+     float get_layer_time(ETimeMode mode, std::size_t layer_id) const {
+         return (mode < ETimeMode::COUNT&& layer_id < m_items.size()) ?
+-            m_items[layer_id].times[static_cast<std::size_t>(mode)] : 0.0f;
++            m_items[layer_id].times[static_cast<std::size_t>(mode)] - m_items[layer_id].not_printing[static_cast<std::size_t>(mode)] : 0.0f;
+     }
+     float get_layer_z(std::size_t layer_id) const {
+         return (layer_id < m_items.size()) ? m_items[layer_id].z : 0.0f;
+@@ -53,6 +59,7 @@
+         float z{ 0.0f };
+         Range range;
+         std::array<float, TIME_MODES_COUNT> times{ 0.0f, 0.0f };
++        std::array<float, TIME_MODES_COUNT> not_printing{ 0.0f, 0.0f };
+         bool contains_colorprint_options{ false };
+     };
+     
+--- a/src/SegmentTemplate.cpp
++++ b/src/SegmentTemplate.cpp
+@@ -19,7 +19,8 @@
+ // The eight corners the vertex shader knows how to place. Each is sent once and
+ // referenced by INDEX_DATA below, so the post-transform cache can reuse it across
+ // the triangles that share it: the shader runs 8 times per segment instead of 24.
+-static constexpr const std::array<uint8_t, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
++// MobileSlicer: floats, Metal needs a stride of 4 bytes and OpenGL ES on iOS converts anything else on every draw.
++static constexpr const std::array<float, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
+ 
+ // 16-bit indices: GCN 1/2 GPUs have no 8-bit index support, and some of their drivers
+ // emulate it wrongly in instanced draws.
+@@ -39,7 +40,7 @@
+     if (m_vao_id != 0)
+         return;
+ 
+-    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(uint8_t) + INDEX_DATA.size() * sizeof(uint16_t);
++    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(float) + INDEX_DATA.size() * sizeof(uint16_t);
+ 
+     int curr_vertex_array;
+     glsafe(glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &curr_vertex_array));
+@@ -51,10 +52,10 @@
+ 
+     glsafe(glGenBuffers(1, &m_vbo_id));
+     glsafe(glBindBuffer(GL_ARRAY_BUFFER, m_vbo_id));
+-    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(uint8_t), VERTEX_DATA.data(), GL_STATIC_DRAW));
++    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(float), VERTEX_DATA.data(), GL_STATIC_DRAW));
+     glsafe(glEnableVertexAttribArray(0));
+ #ifdef ENABLE_OPENGL_ES
+-    glsafe(glVertexAttribPointer(0, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, (const void*)0));
++    glsafe(glVertexAttribPointer(0, 1, GL_FLOAT, GL_FALSE, 0, (const void*)0));
+ #else
+     glsafe(glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, 0, (const void*)0));
+ #endif // ENABLE_OPENGL_ES
 --- a/src/ShadersES.hpp
 +++ b/src/ShadersES.hpp
 @@ -269,8 +269,8 @@
@@ -57,61 +119,6 @@
  "  c *= exposure;\n"
  "  c = mix(vec3(dot(c, LUMA)), c, saturation);\n"
  "  fragment_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
---- a/src/SegmentTemplate.cpp
-+++ b/src/SegmentTemplate.cpp
-@@ -19,7 +19,8 @@
- // The eight corners the vertex shader knows how to place. Each is sent once and
- // referenced by INDEX_DATA below, so the post-transform cache can reuse it across
- // the triangles that share it: the shader runs 8 times per segment instead of 24.
--static constexpr const std::array<uint8_t, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
-+// MobileSlicer: floats, Metal needs a stride of 4 bytes and OpenGL ES on iOS converts anything else on every draw.
-+static constexpr const std::array<float, 8> VERTEX_DATA = { 0, 1, 2, 3, 4, 5, 6, 7 };
- 
- // 16-bit indices: GCN 1/2 GPUs have no 8-bit index support, and some of their drivers
- // emulate it wrongly in instanced draws.
-@@ -39,7 +40,7 @@
-     if (m_vao_id != 0)
-         return;
- 
--    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(uint8_t) + INDEX_DATA.size() * sizeof(uint16_t);
-+    m_size_in_bytes_gpu += VERTEX_DATA.size() * sizeof(float) + INDEX_DATA.size() * sizeof(uint16_t);
- 
-     int curr_vertex_array;
-     glsafe(glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &curr_vertex_array));
-@@ -51,10 +52,10 @@
- 
-     glsafe(glGenBuffers(1, &m_vbo_id));
-     glsafe(glBindBuffer(GL_ARRAY_BUFFER, m_vbo_id));
--    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(uint8_t), VERTEX_DATA.data(), GL_STATIC_DRAW));
-+    glsafe(glBufferData(GL_ARRAY_BUFFER, VERTEX_DATA.size() * sizeof(float), VERTEX_DATA.data(), GL_STATIC_DRAW));
-     glsafe(glEnableVertexAttribArray(0));
- #ifdef ENABLE_OPENGL_ES
--    glsafe(glVertexAttribPointer(0, 1, GL_UNSIGNED_BYTE, GL_FALSE, 0, (const void*)0));
-+    glsafe(glVertexAttribPointer(0, 1, GL_FLOAT, GL_FALSE, 0, (const void*)0));
- #else
-     glsafe(glVertexAttribIPointer(0, 1, GL_UNSIGNED_BYTE, 0, (const void*)0));
- #endif // ENABLE_OPENGL_ES
---- a/src/ViewerImpl.hpp
-+++ b/src/ViewerImpl.hpp
-@@ -441,7 +441,9 @@
-         void set_positions(const std::vector<Vec4>& positions);
-         void set_heights_widths_angles(const std::vector<Vec4>& heights_widths_angles);
-         void set_colors(const std::vector<float>& colors);
--        void set_enabled_segments(const std::vector<uint32_t>& enabled_segments);
-+        // MobileSlicer: the segments for which shell is true come first in each texture, see ms_set_moving()
-+        template<typename Shell> void set_enabled_segments(const std::vector<uint32_t>& enabled_segments, Shell shell);
-+        size_t get_shell_segments_count(size_t id) const { return m_tex_ids[id].shell_segments; }
-         void set_enabled_options(const std::vector<uint32_t>& enabled_options);
-         void reset();
-         size_t get_count() const { return m_count; }
-@@ -497,6 +499,7 @@
-             // OpenGL texture to store enabled segments
-             //
-             std::pair<unsigned int, size_t> enabled_segments{ 0, 0 };
-+            size_t shell_segments{ 0 };
-             //
-             // OpenGL texture to store enabled options
-             //
 --- a/src/ViewerImpl.cpp
 +++ b/src/ViewerImpl.cpp
 @@ -520,7 +520,14 @@
@@ -148,7 +155,29 @@
              const auto [w, h] = width_height(curr_segments.size());
  
              glsafe(glGenTextures(1, &m_tex_ids[curr_tex_id].enabled_segments.first));
-@@ -1278,7 +1289,23 @@
+@@ -1104,6 +1115,21 @@
+         }
+     }
+ 
++    // MobileSlicer: the G-code processor never initializes the value, without M900 in the G-code it is whatever was in memory
++    for (PathVertex& v : m_vertices)
++        if (!(v.pressure_advance >= 0.0001f && v.pressure_advance <= 10.0f))
++            v.pressure_advance = 0.0f;
++
++    // MobileSlicer: everything before the first and after the last line of the print itself
++    const auto prints = [](const PathVertex& v) { return v.is_extrusion() && !v.is_custom_gcode(); };
++    const auto first_print = std::find_if(m_vertices.begin(), m_vertices.end(), prints);
++    if (first_print != m_vertices.end()) {
++        for (auto it = m_vertices.begin(); it != first_print; ++it)
++            m_layers.ms_add_not_printing(it->layer_id, it->times);
++        for (auto it = m_vertices.rbegin(); !prints(*it); ++it)
++            m_layers.ms_add_not_printing(it->layer_id, it->times);
++    }
++
+     // Populate layer_duration for each vertex from the accumulated layer times
+     for (PathVertex& v : m_vertices) {
+         v.layer_duration = m_layers.get_layer_time(m_settings.time_mode, static_cast<size_t>(v.layer_id));
+@@ -1278,7 +1304,23 @@
      }
  
  #ifdef ENABLE_OPENGL_ES
@@ -173,7 +202,37 @@
      m_texture_data.set_enabled_options(enabled_options);
  #else
      m_enabled_segments_count = enabled_segments.size();
-@@ -2163,9 +2190,12 @@
+@@ -2025,8 +2067,14 @@
+     m_layer_time_range[0].reset(); // ColorRange::EType::Linear
+     m_layer_time_range[1].reset(); // ColorRange::EType::Logarithmic
+ 
++    // MobileSlicer: the scale belongs to the print. The purge lines of the start G-code reach heights of several
++    // millimeters, with them the whole print gets the lowest color.
++    const bool only_custom = std::none_of(m_vertices.begin(), m_vertices.end(),
++        [](const PathVertex& v) { return v.is_extrusion() && !v.is_custom_gcode(); });
+     for (size_t i = 0; i < m_vertices.size(); i++) {
+         const PathVertex& v = m_vertices[i];
++        if (v.is_custom_gcode() && !only_custom)
++            continue;
+         if (v.is_extrusion()) {
+             m_height_range.update(round_to_bin(v.height));
+             if (!v.is_custom_gcode() || m_settings.extrusion_roles_visibility[size_t(EGCodeExtrusionRole::Custom)]) {
+@@ -2052,10 +2100,11 @@
+         }
+     }
+ 
+-    const std::vector<float> times = m_layers.get_times(m_settings.time_mode);
+     for (size_t i = 0; i < m_layer_time_range.size(); ++i) {
+-        for (float t : times) {
+-            m_layer_time_range[i].update(t);
++        for (size_t layer = 0; layer < m_layers.count(); ++layer) {
++            const float t = m_layers.get_layer_time(m_settings.time_mode, layer);
++            if (t > 0.0f) // MobileSlicer: a layer of nothing but end G-code, and zero has no logarithm
++                m_layer_time_range[i].update(t);
+         }
+     }
+ 
+@@ -2163,9 +2212,12 @@
      glsafe(glGetIntegerv(GL_TEXTURE_BINDING_2D, &curr_bound_texture));
  
      const size_t tex_count = m_texture_data.get_count();
@@ -187,3 +246,24 @@
          if (count == 0)
              continue;
          glsafe(glActiveTexture(GL_TEXTURE0));
+--- a/src/ViewerImpl.hpp
++++ b/src/ViewerImpl.hpp
+@@ -441,7 +441,9 @@
+         void set_positions(const std::vector<Vec4>& positions);
+         void set_heights_widths_angles(const std::vector<Vec4>& heights_widths_angles);
+         void set_colors(const std::vector<float>& colors);
+-        void set_enabled_segments(const std::vector<uint32_t>& enabled_segments);
++        // MobileSlicer: the segments for which shell is true come first in each texture, see ms_set_moving()
++        template<typename Shell> void set_enabled_segments(const std::vector<uint32_t>& enabled_segments, Shell shell);
++        size_t get_shell_segments_count(size_t id) const { return m_tex_ids[id].shell_segments; }
+         void set_enabled_options(const std::vector<uint32_t>& enabled_options);
+         void reset();
+         size_t get_count() const { return m_count; }
+@@ -497,6 +499,7 @@
+             // OpenGL texture to store enabled segments
+             //
+             std::pair<unsigned int, size_t> enabled_segments{ 0, 0 };
++            size_t shell_segments{ 0 };
+             //
+             // OpenGL texture to store enabled options
+             //

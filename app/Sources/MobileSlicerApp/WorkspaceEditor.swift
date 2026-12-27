@@ -42,7 +42,7 @@ final class EditorState {
 }
 
 enum EditorSheet: String, Identifiable {
-    case add, objects, plates, more, filaments, legend, calibration
+    case add, objects, plates, more, filaments, legend, colorView, calibration
     var id: String { rawValue }
 }
 

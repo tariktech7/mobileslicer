@@ -1,0 +1,45 @@
+--- a/Preview.cpp
++++ b/Preview.cpp
+@@ -34,6 +34,11 @@
+ void preview_touch() { s_touched = Clock::now(); }
+ // MobileSlicer: starts with the filament colours, afterwards the last chosen view stays, also for a new viewer.
+ static libvgcode::EViewType s_view_type = libvgcode::EViewType::ColorPrint;
++static bool has_pressure_advance(const libvgcode::Viewer &viewer)
++{
++    const auto &range = viewer.get_color_range(libvgcode::EViewType::PressureAdvance).get_range();
++    return range[1] > 0.0f;
++}
+ bool preview_moving() { return Clock::now() - s_touched < std::chrono::milliseconds(250); }
+ 
+ Preview &Preview::get()
+@@ -117,6 +122,7 @@
+     libvgcode::GCodeInputData data = libvgcode::convert(ps->result, tool_colors, {}, *m_viewer);
+     m_viewer->reset_default_extrusion_roles_colors();
+     m_viewer->load(std::move(data));
++    if (s_view_type == libvgcode::EViewType::PressureAdvance && !has_pressure_advance(*m_viewer)) s_view_type = libvgcode::EViewType::ColorPrint;
+     m_viewer->set_view_type(s_view_type);
+     m_show_marker = false;
+     m_z_offset = ps->result.z_offset;
+@@ -506,10 +512,12 @@
+     json out;
+     // update_by_mode: the view types of the combo, in the desktop's order
+     json types = json::array();
+-    for (V v : {V::Summary, V::FeatureType, V::ColorPrint, V::Speed, V::ActualSpeed, V::Acceleration, V::Jerk, V::Height, V::Width,
++    // MobileSlicer: without Summary, it colors like Filament. Pressure Advance only when the G-code sets it.
++    for (V v : {V::FeatureType, V::ColorPrint, V::Speed, V::ActualSpeed, V::Acceleration, V::Jerk, V::Height, V::Width,
+                 V::VolumetricFlowRate, V::ActualVolumetricFlowRate, V::LayerTimeLinear, V::LayerTimeLogarithmic, V::FanSpeed, V::Temperature,
+                 V::PressureAdvance})
+-        types.push_back({{"id", int(v)}, {"name", view_type_string(v)}});
++        if (v != V::PressureAdvance || has_pressure_advance(*m_viewer))
++            types.push_back({{"id", int(v)}, {"name", view_type_string(v)}});
+     out["view_types"] = types;
+     out["view_type"] = int(curr_view_type);
+     json sections = json::array();
+@@ -587,6 +595,7 @@
+         auto item = [&](int i, float value) {
+             char buf[64];
+             ::sprintf(buf, "%.*f", decimals, value);
++            if (type == V::LayerTimeLinear || type == V::LayerTimeLogarithmic) ::snprintf(buf, sizeof buf, "%s", dhms(value).c_str());
+             row(rgb(range.get_palette()[i]), {buf});
+         };
+         const std::vector<float> values = range.get_values();

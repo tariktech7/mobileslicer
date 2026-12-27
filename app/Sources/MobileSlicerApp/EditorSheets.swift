@@ -18,6 +18,7 @@ struct EditorSheetView: View {
                 case .more: EditorMoreView(model: model)
                 case .filaments: EditorFilamentsView(model: model)
                 case .legend: ToolpathLegendView(model: model)
+                case .colorView: ColorViewList(model: model) { dismiss() }
                 case .calibration: CalibrationList(model: model) { dismiss() }
                 }
             }
@@ -50,6 +51,7 @@ struct EditorSheetView: View {
         case .more: tr("Werkzeuge")
         case .filaments: tr("Filamente")
         case .legend: tr("Legende")
+        case .colorView: tr("Farbansicht")
         case .calibration: tr("Kalibrierung")
         }
     }

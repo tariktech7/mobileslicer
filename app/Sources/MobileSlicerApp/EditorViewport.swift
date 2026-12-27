@@ -153,6 +153,7 @@ struct ToolpathControls: View {
     let toolbar: ViewportToolbar
     @Environment(\.horizontalSizeClass) private var widthClass
     @State private var showLegend = false
+    @State private var showViews = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -160,13 +161,9 @@ struct ToolpathControls: View {
                 HStack {
                     if let modes = model.shownPreview?.legend?.viewTypes, !modes.isEmpty {
                         HStack(spacing: 0) {
-                            Menu {
-                                ForEach(modes) { mode in
-                                    Button { send(.colorMode(mode.id)) } label: {
-                                        if mode.id == model.shownPreview?.viewType { Label(mode.name, systemImage: "checkmark") }
-                                        else { Text(mode.name) }
-                                    }
-                                }
+                            Button {
+                                if widthClass == .regular { showViews = true }
+                                else { model.editor.panel = .colorView }
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "paintpalette")
@@ -177,6 +174,10 @@ struct ToolpathControls: View {
                                 .padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 44).contentShape(Rectangle())
                                 .accessibilityElement(children: .combine).accessibilityLabel(tr("Farbansicht"))
                                 .accessibilityValue(modes.first { $0.id == model.shownPreview?.viewType }?.name ?? "")
+                            }
+                            .popover(isPresented: $showViews) {
+                                ColorViewList(model: model) { showViews = false }.listColors()
+                                    .frame(idealWidth: 380, idealHeight: 560).sheetColors()
                             }
                             Button {
                                 if widthClass == .regular { showLegend = true }
@@ -189,6 +190,10 @@ struct ToolpathControls: View {
                     }
                     Spacer(minLength: 0)
                     toolbar
+                }
+                if let scale = model.shownPreview?.legend?.scale {
+                    ColorScale(title: scale.title, rows: scale.rows, compact: proxy.size.height < 340)
+                        .padding(.top, 52).allowsHitTesting(false)
                 }
                 if let result = model.shownPreview, let layers = result.layers, layers.count > 1 {
                     layerSlider(result, count: layers.count, length: min(240, max(60, proxy.size.height - 130)))
@@ -221,6 +226,97 @@ struct ToolpathControls: View {
     private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }
     private func buttonIcon(_ name: String, _ label: String) -> some View {
         Image(systemName: name).frame(width: 44, height: 44).contentShape(Rectangle()).accessibilityLabel(label)
+    }
+}
+
+/// What the colours of the view mean, right next to the print.
+@MainActor
+struct ColorScale: View {
+    let title: String
+    let rows: [ToolpathPreview.Legend.Section.Row]
+    let compact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            if rows.count == 1 {
+                HStack(spacing: 6) { swatch(rows[0]); Text(tr("Überall \(rows[0].cols.first ?? "")")).font(.caption.monospacedDigit()) }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        HStack(spacing: 6) {
+                            swatch(row)
+                            if !compact || index % 5 == 0 { Text(row.cols.first ?? "").font(.caption2.monospacedDigit()) }
+                        }.frame(height: compact ? 8 : 15)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: 130, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+        .padding(8).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+
+    private func swatch(_ row: ToolpathPreview.Legend.Section.Row) -> some View {
+        let rgb = (row.color ?? [0, 0, 0]).map { Double(min(255, max(0, $0))) / 255 }
+        return Rectangle().fill(Color(red: rgb[0], green: rgb[1], blue: rgb[2]))
+            .frame(width: 14).frame(maxHeight: rows.count == 1 ? 14 : .infinity)
+    }
+}
+
+/// All colour views with a sentence on what they are good for. A list instead of a menu: iOS scrolls an open menu back
+/// to the top whenever the screen behind it is drawn again.
+@MainActor
+struct ColorViewList: View {
+    let model: Workspace
+    let done: () -> Void
+    private static let common = [2, 1, 3, 9, 5]
+
+    var body: some View {
+        let views = model.shownPreview?.legend?.viewTypes ?? []
+        List {
+            Section(tr("Häufig")) { ForEach(Self.common.compactMap { id in views.first { $0.id == id } }) { row($0) } }
+            Section(tr("Weitere Ansichten")) { ForEach(views.filter { !Self.common.contains($0.id) }) { row($0) } }
+        }
+    }
+
+    private func row(_ view: ToolpathPreview.Legend.ViewType) -> some View {
+        Button {
+            model.editor.viewportCommand = ViewportCommand(.colorMode(view.id))
+            done()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(view.name)
+                    if let text = Self.explanation(view.id) { Text(text).font(.footnote).foregroundStyle(.secondary) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if view.id == model.shownPreview?.viewType { Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold) }
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(view.id == model.shownPreview?.viewType ? .isSelected : [])
+    }
+
+    /// The numbers are EViewType of libvgcode.
+    private static func explanation(_ id: Int) -> String? {
+        switch id {
+        case 1: tr("Wände, Füllung, Stützen und Oberflächen")
+        case 2: tr("So sieht der Druck mit deinen Farben aus")
+        case 3: tr("Eingestelltes Tempo jeder Linie")
+        case 4: tr("Echtes Tempo, in Ecken bremst der Drucker")
+        case 5: tr("Zeigt vor allem variable Schichthöhen")
+        case 6: tr("Wie breit jede Linie gedruckt wird")
+        case 7: tr("Wie viel Filament pro Sekunde geplant ist")
+        case 8: tr("Fluss beim echten Tempo")
+        case 9: tr("Kurze Schichten kühlen schlechter ab")
+        case 10: tr("Wie Schichtdauer, zeigt kleine Unterschiede besser")
+        case 11: tr("Wo der Bauteillüfter wie stark läuft")
+        case 12: tr("Düsentemperatur, etwa bei einem Temperaturturm")
+        case 13: tr("Druckausgleich in der Düse")
+        case 14: tr("Wie schnell der Drucker Tempo aufbaut")
+        case 15: tr("Wie abrupt er in Ecken die Richtung wechselt")
+        default: nil
+        }
     }
 }
 

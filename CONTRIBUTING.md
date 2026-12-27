@@ -20,7 +20,21 @@ This repository is published from an internal project. Accepted pull requests ar
 
 Security problems: please [report them privately](https://github.com/tariktech7/mobileslicer/security/advisories/new).
 
+## Let your AI help
+
+You don't have to be a programmer. If you use an AI that can work with code, like Claude Code, Codex or Gemini, give it this:
+
+```
+Look at https://github.com/tariktech7/mobileslicer. Read CLAUDE.md and CONTRIBUTING.md first and follow them.
+Pick one open task from the list in CONTRIBUTING.md, tell me what you want to change, then do it and test it.
+Run python tools/check_private.py before you commit. Open one pull request that says what you tested and what you didn't.
+```
+
+Please try the result yourself before you send it in, and say in the pull request that an AI wrote it.
+
 ## Where help is useful
+
+These are suggestions. If you have your own idea, go for it.
 
 **Without code**
 - Slice for a printer other than the Bambu Lab H2D, check the G-code in the preview, print it with someone nearby and report how it went.

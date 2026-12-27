@@ -35,7 +35,7 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 
 - **Edit:** move, rotate, scale, cut, lay on face, arrange, use several plates, add basic shapes and negative parts. Paint colors, supports and seams onto the model.
 - **Settings:** the profiles and settings of OrcaSlicer, grouped like on the desktop. The ones you change most are under Favorites. Save your own process profiles.
-- **Preview:** toolpaths by line type, speed or filament, layer by layer.
+- **Preview:** toolpaths by filament color, line type, speed, layer time and more, layer by layer.
 - **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code.
 - **Printing from the app:** Klipper (Moonraker), OctoPrint, PrusaLink, Duet, Creality, Elegoo, Flashforge, Repetier-Server, UltiMaker, MKS, ESP3D and AstroBox. You confirm, the app sends the file and starts the print. FlashAir cards and the Elegoo Centauri Carbon 2 only take the file. The connections follow OrcaSlicer's and are only tested against simulated printers so far.
 - **Printer tab:** temperatures, fans, light, speed, pause and cancel, as far as your printer offers them. Tool changers get a bar with every tool. The app can search your Wi-Fi for Bambu Lab (works with an H2D), Klipper, OctoPrint and PrusaLink printers, and opens the maker's own app if there is one.
@@ -56,9 +56,15 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 - **STEP files** cannot be opened yet.
 - **iOS 17** is untested. The app probably needs iOS 18 or newer.
 
+## Open source, and it stays that way
+
+MobileSlicer is open source and always will be. It has to be, because it builds on OrcaSlicer and its AGPL license. But it's also meant to be a project for the community, made by the community.
+
 ## Help out
 
-Testing helps most right now. [Report a problem or suggest something](https://github.com/tariktech7/mobileslicer/issues/new/choose), or pick a task from [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Just try it.** Testing helps most right now. [Report a problem or suggest something](https://github.com/tariktech7/mobileslicer/issues/new/choose).
+- **You know your way around code?** Build whatever you'd like to see, or pick a task from [CONTRIBUTING.md](CONTRIBUTING.md).
+- **You don't, but want to help?** Send your AI the link to this page and let it work on a task from that list. [Here is a prompt you can copy](CONTRIBUTING.md#let-your-ai-help).
 
 | Folder | Content |
 |---|---|
