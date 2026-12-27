@@ -3,12 +3,12 @@
 # Aufruf: bash engine/package-ios-dist.sh
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 DIST="$ROOT/dist"
 CORE_IOS="$ROOT/build-core-ios"
 SLIC3R_IOS="$ROOT/build-libslic3r-ios"
 DEPS_IOS="$ROOT/deps-ios"
-LLVM_BIN=/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin
+LLVM_BIN="${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}"
 
 echo ">>> Erzeuge Ausgabeordner: $DIST"
 mkdir -p "$DIST/include" "$DIST/lib"

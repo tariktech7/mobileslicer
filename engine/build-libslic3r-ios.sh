@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
-ORCA_SRC="$ROOT/src/orcaslicer-src"
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
+export ORCA_SRC="$ROOT/src/orcaslicer-src"
 NINJA="$ROOT/bin/ninja"
 TOOLCHAIN="$ROOT/stage/ios-arm64.cmake"
 B="$ROOT/build-libslic3r-ios"
@@ -21,9 +21,10 @@ cp engine/tests/engine_link_test.c "$ROOT/stage/tests/"
 
 # 2. Cleanly guard OCCT in orcaslicer-src/src/libslic3r/Format/STEP.hpp & CMakeLists.txt
 python3 - <<'PY'
+import os
 from pathlib import Path
 
-orca = Path("/home/dado-build/mobileslicer/engine-build/src/orcaslicer-src")
+orca = Path(os.environ["ORCA_SRC"])
 
 # Guard Format/STEP.hpp
 step_hpp = orca / "src/libslic3r/Format/STEP.hpp"
@@ -145,7 +146,7 @@ if ! grep -q "TARGET_OS_IPHONE" "$ORCA_SRC/src/libslic3r/utils.cpp"; then
 fi
 
 # 3. Configure & build libslic3r + ms_engine + ms_engine_test for arm64-apple-ios17.0
-export PATH="$ROOT/bin:/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin:$PATH"
+export PATH="$ROOT/bin:${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}:$PATH"
 rm -rf "$B"
 echo ">>> Configuring libslic3r for arm64-apple-ios17.0 ..."
 cmake -S "$ROOT/stage" -B "$B" -G Ninja \
@@ -164,5 +165,5 @@ cmake --build "$B" -j "$JOBS" 2>&1 | tee "$ROOT/logs/libslic3r-ios-build.log"
 echo "=== VERIFY iOS ARTIFACTS ==="
 ls -lh "$B/libslic3r/liblibslic3r.a" "$B/libms_engine.a" "$B/ms_engine_test"
 file "$B/ms_engine_test"
-/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin/llvm-objdump --macho --private-headers "$B/ms_engine_test" \
+llvm-objdump --macho --private-headers "$B/ms_engine_test" \
   | grep -E "cputype|LC_BUILD_VERSION|platform|minos|sdk" -A 2 | head -n 20

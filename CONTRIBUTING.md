@@ -1,11 +1,37 @@
-# Mitmachen / Contributing
+# Contributing
 
-Beiträge sind willkommen, auf Deutsch oder Englisch. Die Regeln stehen in [CLAUDE.md](CLAUDE.md) und gelten für alle.
+Contributions are welcome in English or German. *Beiträge sind auf Deutsch oder Englisch willkommen, die Regeln auf Deutsch stehen in [CLAUDE.md](CLAUDE.md).*
 
-Contributions are welcome in English or German. The rules in [CLAUDE.md](CLAUDE.md) apply to everyone.
+## Rules
 
-**Das Wichtigste / Most important:** keine privaten Daten, Schlüssel, Seriennummern oder eigenen Druckdateien. No private data, keys, serial numbers or personal print files. Run this before every commit:
+1. **Nothing private.** This project is public and stays public in its history. Never post passwords, API keys, printer access codes, serial numbers, IP addresses, real names or your own print files, in code, issues or screenshots. Run this before every commit:
 
-```
-python tools/check_private.py
-```
+   ```
+   python tools/check_private.py
+   ```
+
+2. **A print never starts without the user confirming it.** No telemetry, no ads, no accounts.
+3. **No Bambu Lab binaries, no extracted keys,** no way around their authorization.
+4. **One pull request, one topic.** Say what it does, how you tested it and what is untested. Please open an issue first for bigger changes.
+5. **Changes to the Orca core** are patches in `engine/patches/`, never copies of its source.
+6. **Texts in the app** use `tr("…")` with the German text as key and the English one in `app/Sources/EngineClient/Resources/English.json`. If you don't speak German, write English and say so, we add the rest.
+
+This repository is published from an internal project. Accepted pull requests are taken over there and appear, with credit, in the next version. They are not merged here directly.
+
+Security problems: please [report them privately](https://github.com/tariktech7/mobileslicer/security/advisories/new).
+
+## Where help is useful
+
+**Without code**
+- Slice for a printer other than the Bambu Lab H2D, check the G-code in the preview, print it with someone nearby and report how it went.
+- Try sending to other Bambu Lab printers (X1, P1, A1, H2S). Only the H2D is tested.
+- Try big or unusual 3MF projects. Describe the file, please don't upload private ones.
+- Tell us whether the app starts on iOS 17.
+
+**With code**
+- iOS 17: the app links `SwiftUICore` directly, which probably keeps it from starting there.
+- Opening STEP files: OCCT is left out of the iOS build at the moment (`MS_ENABLE_STEP`).
+- Interface for height range settings, purge volumes and the wipe tower.
+- Sending to Klipper and OctoPrint: `PrinterKit` has both connections, the app doesn't use them yet.
+- More languages: `English.json` shows all texts. The app only knows English and German so far.
+- Building on a Mac or another Linux distribution, see [BUILDING.md](BUILDING.md).

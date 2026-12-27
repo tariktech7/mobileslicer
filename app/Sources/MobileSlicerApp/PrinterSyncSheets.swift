@@ -81,6 +81,8 @@ struct PrinterAddSheet: View {
 struct PrinterChoiceSheet<Item: Identifiable>: View {
     let title: String
     let label: (Item) -> String
+    /// Heading above the item. nil shows one plain list, which must be sorted by heading otherwise.
+    var heading: ((Item) -> String)? = nil
     let selected: Item.ID?
     let load: @MainActor () async throws -> [Item]
     let choose: @MainActor (Item) -> Void
@@ -92,7 +94,14 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let filtered = items.filter { query.isEmpty || label($0).localizedStandardContains(query) }
+        let filtered = items.filter { item in
+            query.split(separator: " ").allSatisfy { "\(heading?(item) ?? "") \(label(item))".localizedStandardContains($0) }
+        }
+        let groups = Dictionary(grouping: filtered) { heading?($0) ?? "" }
+        let titles = filtered.reduce(into: [String]()) { list, item in
+            let title = heading?(item) ?? ""
+            if list.last != title { list.append(title) }
+        }
         NavigationStack {
             List {
                 if let problem {
@@ -104,20 +113,9 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
                     Text(query.isEmpty ? tr("Keine Einträge verfügbar.") : tr("Keine Treffer für „\(query)“."))
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(filtered) { item in
-                        Button {
-                            choose(item)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(label(item))
-                                Spacer()
-                                if selected == item.id { Image(systemName: "checkmark") }
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                            .accessibilityAddTraits(selected == item.id ? .isSelected : [])
-                        }
+                    ForEach(titles, id: \.self) { title in
+                        if title.isEmpty { rows(groups[title] ?? []) }
+                        else { Section(title) { rows(groups[title] ?? []) } }
                     }
                 }
             }
@@ -131,6 +129,24 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
         }
         .task { await reload() }
         .sheetColors()
+    }
+
+    private func rows(_ items: [Item]) -> some View {
+        ForEach(items) { item in
+            Button {
+                choose(item)
+                dismiss()
+            } label: {
+                HStack {
+                    Text(label(item))
+                    Spacer()
+                    if selected == item.id { Image(systemName: "checkmark") }
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityAddTraits(selected == item.id ? .isSelected : [])
+            }
+        }
     }
 
     private func reload() async {
@@ -156,11 +172,14 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
 struct PrinterModelSheet: View {
     let engine: EngineClient
     let selected: String?
+    /// A connected printer is always a Bambu.
+    let bambuOnly: Bool
     let choose: @MainActor (String) -> Void
 
     var body: some View {
-        PrinterChoiceSheet(title: tr("Druckermodell"), label: { (item: PrinterModelInfo) in item.model }, selected: selected,
-                           load: { try await engine.printerModels() }, choose: { choose($0.model) })
+        PrinterChoiceSheet(title: tr("Druckermodell"), label: { (item: PrinterModelInfo) in item.model },
+                           heading: bambuOnly ? nil : { $0.maker }, selected: selected,
+                           load: { try await engine.printerModels(vendor: bambuOnly ? "BBL" : nil) }, choose: { choose($0.model) })
     }
 }
 

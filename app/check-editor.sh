@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prüft die Bearbeiten-Befehle gegen den echten Kern unter Linux. Nutzt das Gerüst aus check-core.sh
 # und ersetzt darin die Prüfschritte durch Tests/editor-core-body.swift.
-# Aufruf: wsl -u dado-build bash app/check-editor.sh
+# Aufruf: bash app/check-editor.sh
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export MS_OUT="${MS_OUT:-$HOME/.cache/mobileslicer-kern}"

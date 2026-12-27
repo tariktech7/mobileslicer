@@ -48,7 +48,7 @@ struct PrinterSyncView: View {
                     }
                 } else {
                     ContentUnavailableView(tr("Kein Drucker hinzugefügt"), systemImage: "printer",
-                                           description: Text(tr("Füge deinen Bambu-Drucker für den lokalen Abgleich hinzu.")))
+                                           description: Text(tr("Füge deinen Bambu-Drucker für den Abgleich im Heimnetz hinzu. Bei anderen Druckern wählst du nur das Modell und exportierst den G-Code.")))
                     VStack(spacing: 0) {
                         hardwareRow(tr("Druckermodell zum Slicen"), value: profileModel ?? tr("Nicht angegeben"), panel: .model)
                     }.settingsCard(colors)
@@ -63,7 +63,8 @@ struct PrinterSyncView: View {
             case .add: PrinterAddSheet(store: store)
             case .model:
                 if let engine {
-                    PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel, choose: chooseModel)
+                    PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel,
+                                      bambuOnly: store.selected != nil, choose: chooseModel)
                 } else {
                     unavailableSheet(tr("Druckermodell"), text: tr("Die Engine ist noch nicht gestartet."))
                 }

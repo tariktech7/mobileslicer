@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Baut eine unsignierte arm64-iOS-IPA mit dem echten Orca-Kern (dist/).
-# Aufruf im Worktree: wsl -u dado-build bash app/build-ipa.sh
+# Aufruf im Worktree: bash app/build-ipa.sh
 set -euo pipefail
 
-[ "$(id -u)" -ne 0 ] || { echo "Bitte mit wsl -u dado-build starten"; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "Bitte als normaler Nutzer starten, nicht als root"; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="${MS_OUT:-$HOME/.cache/mobileslicer-kern}"
-DIST="${MS_DIST:-/home/dado-build/mobileslicer/engine-build/dist}"
-CORE_BUILD="/home/dado-build/mobileslicer/engine-build/build-core-ios"
-STAGE_CORE="/home/dado-build/mobileslicer/engine-build/stage-core/core"
-SWIFT_BIN="$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin"
+DIST="${MS_DIST:-${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/dist}"
+CORE_BUILD="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/build-core-ios"
+STAGE_CORE="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/stage-core/core"
+SWIFT_BIN="${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}"
 export PATH="$SWIFT_BIN:$PATH"
 
 [ -f "$DIST/lib/liborcacore.a" ] || { echo "FEHLER: $DIST/lib/liborcacore.a fehlt"; exit 1; }
@@ -23,7 +23,7 @@ if ! cmp -s "$REPO_ROOT/engine/core/ios_egl_bridge.mm" "$STAGE_CORE/ios_egl_brid
   echo ">>> Aktualisiere iOS-EAGL-Bruecke + Hintergrund-Sperre in liborcacore.a ..."
   cp "$REPO_ROOT/engine/core/ios_egl_bridge.mm" "$STAGE_CORE/ios_egl_bridge.mm"
   cp "$REPO_ROOT/engine/core/compat_ios/EGL/egl.h" "$STAGE_CORE/compat_ios/EGL/egl.h"
-  export PATH="/home/dado-build/mobileslicer/engine-build/bin:$PATH"
+  export PATH="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/bin:$PATH"
   cmake --build "$CORE_BUILD" -j 4
   cp "$CORE_BUILD/liborcacore.a" "$DIST/lib/liborcacore.a"
 fi

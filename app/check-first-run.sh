@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prüft den allerersten Start wie auf dem Gerät: leerer Datenordner, kein Drucker vorgegeben.
-# Aufruf: wsl -u dado-build bash app/check-first-run.sh
+# Aufruf: bash app/check-first-run.sh
 set -euo pipefail
 MS_DATA_DIR="$(mktemp -d)"
 trap 'rm -rf "$MS_DATA_DIR"' EXIT

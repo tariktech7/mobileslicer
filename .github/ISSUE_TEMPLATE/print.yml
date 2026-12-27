@@ -1,0 +1,22 @@
+name: Print report
+description: You printed something sliced with MobileSlicer. Good or bad, both help
+labels: [print report]
+body:
+  - type: input
+    id: printer
+    attributes:
+      label: Printer, nozzle and filament
+      placeholder: "Creality K1, 0.4 mm, PLA"
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: "1.0.11"
+    validations: { required: true }
+  - type: textarea
+    id: result
+    attributes:
+      label: How did it go?
+      description: How did the file get to the printer, did it start, how does the print look? Please leave out serial numbers, access codes and private files.
+    validations: { required: true }

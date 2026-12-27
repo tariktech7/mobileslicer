@@ -1,7 +1,7 @@
 #!/bin/bash
-# Im Projektordner: wsl -u dado-build bash app/check.sh
+# Im Projektordner: bash app/check.sh
 set -euo pipefail
-[ "$(id -u)" -ne 0 ] || { echo "Bitte mit wsl -u dado-build starten"; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "Bitte als normaler Nutzer starten, nicht als root"; exit 1; }
 export PATH="$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin:$PATH"
 cd "$(dirname "$0")"
 OUT="${MS_OUT:-$HOME/.cache/mobileslicer}"

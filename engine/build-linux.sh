@@ -2,7 +2,7 @@
 # Baut libslic3r + ms_engine + ms_engine_test unter Linux und slicet einen 20-mm-Wuerfel!
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_SRC="$ROOT/src/orcaslicer-src"
 NINJA="$ROOT/bin/ninja"
 B="$ROOT/build-libslic3r-linux"

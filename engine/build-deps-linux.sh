@@ -3,7 +3,7 @@
 # Keine System-Installation noetig; nutzt die bereits geladenen Archive.
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_SRC="$ROOT/src/orcaslicer-src"
 DL="$ROOT/dl-cache"
 B="$ROOT/build-deps-linux"

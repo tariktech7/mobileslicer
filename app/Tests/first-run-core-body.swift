@@ -49,3 +49,25 @@
         let back = try await engine.setUpPrinter(model: "Bambu Lab H2D")
         timed("Zurück zum H2D", since: t)
         guard back.printer.name == "Bambu Lab H2D 0.4 nozzle" else { fail("Zurück: \(back.printer.name)") }
+        // Other makers: their profiles are named differently and they need plain G-code.
+        let everyone = try await engine.printerModels()
+        step("Modelle: \(everyone.count) von \(Set(everyone.map(\.maker)).count) Herstellern, zuerst \(everyone[0].maker)")
+        guard everyone.count > 400, everyone[0].maker == "Bambu Lab" else { fail("Hersteller fehlen") }
+        let names = (ProcessInfo.processInfo.environment["MS_PRINTERS"] ?? "Prusa MK4S HF|Creality K1|Snapmaker U1|Voron 2.4 300").split(separator: "|").map(String.init)
+        for name in names {
+            guard everyone.contains(where: { $0.model == name }) else { fail("Modell fehlt: \(name), ähnlich: \(everyone.filter { $0.model.contains(name.prefix(5)) }.map(\.model))") }
+            t = Date()
+            let other = try await engine.setUpPrinter(model: name)
+            guard other.printer.printerModel == name, other.print.compatible, try await engine.printerIsSetUp() else { fail("\(name): \(other.printer.name), \(other.print.name)") }
+            tracker.reset()
+            _ = try await engine.slice(plate: 0)
+            guard tracker.doneSem.wait(timeout: .now() + 60) == .success, tracker.errors.isEmpty else { fail("\(name) slicen: \(tracker.errors)") }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).gcode")
+            try await engine.export(.gcode(plate: 0), to: file)
+            let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            try FileManager.default.removeItem(at: file)
+            let moves = text.components(separatedBy: "\nG1 ").count
+            step("      \(name): \(other.printer.name) | \(other.print.name) | \(other.filaments.map(\.name)) | \(moves) Bewegungen")
+            guard moves > 500 else { fail("\(name): kein G-Code") }
+            timed("Einrichten, slicen, exportieren", since: t)
+        }

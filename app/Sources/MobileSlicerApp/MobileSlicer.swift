@@ -336,6 +336,10 @@ final class Workspace {
         }
     }
 
+    /// Bambu printers want the G-code packed into a 3MF, all others the plain file.
+    var slicedEnding: String { usesBambuFiles ? ".gcode.3mf" : ".gcode" }
+    var usesBambuFiles: Bool { profileModel?.hasPrefix("Bambu Lab") ?? true }
+
     func cancelSlice() async {
         guard let engine, slicing else { return }
         _ = try? await engine.cancelSlice()
@@ -351,10 +355,10 @@ final class Workspace {
     func exportSliced3MF(named name: String) async {
         guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
         let plate = project?.currentPlate ?? 0
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".gcode.3mf")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name + slicedEnding)
         try? FileManager.default.removeItem(at: dest)
         do {
-            try await engine.export(.sliced3MF(plate: plate), to: dest)
+            try await engine.export(usesBambuFiles ? .sliced3MF(plate: plate) : .gcode(plate: plate), to: dest)
             shareURL = dest
             await dialogs.untilNoSheet()
             showShare = true
@@ -431,6 +435,7 @@ extension View {
 private struct WorkspaceView: View {
     @State private var model = Workspace()
     @AppStorage("appearance") private var appearance = Appearance.system
+    @State private var showAbout = false
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.current.rawValue
     @State private var languageChanged = false
     @AppStorage("editor.pin.area") private var pinArea = ""
@@ -476,7 +481,7 @@ private struct WorkspaceView: View {
         }
         .sheet(isPresented: $model.choosingPrinterModel) {
             if let engine = model.engine {
-                PrinterModelSheet(engine: engine, selected: model.profileModel) { model.choosePrinterModel($0) }
+                PrinterModelSheet(engine: engine, selected: model.profileModel, bambuOnly: model.printerSync.selected != nil) { model.choosePrinterModel($0) }
             }
         }
         .onAppear { if scenePhase == .active { model.printerSync.setActive(true) } }
@@ -517,7 +522,7 @@ private struct WorkspaceView: View {
                 }
             }
         } message: { file in
-            Text(file == .sliced ? tr("Wird als .gcode.3mf gesichert.") : tr("Wird als .3mf gesichert."))
+            Text(tr("Wird als \(file == .sliced ? model.slicedEnding : ".3mf") gesichert."))
         }
         .onChange(of: model.namingFile) { _, file in
             if file != nil { fileNameDraft = model.suggestedFileName }
@@ -583,9 +588,11 @@ private struct WorkspaceView: View {
                     Button("Export") { Task { await model.exportSliced3MF() } }
                         .disabled(model.engine == nil || !model.hasToolpaths)
                 }.buttonStyle(.bordered).fixedSize()
-                Button { Task { await model.startSending() } } label: { Label(tr("Senden"), systemImage: "paperplane.fill") }
-                    .prominentButton().fixedSize().accessibilityLabel(tr("An Drucker senden"))
-                    .disabled(model.engine == nil || !model.hasToolpaths || model.checkingPrinter)
+                if model.usesBambuFiles {
+                    Button { Task { await model.startSending() } } label: { Label(tr("Senden"), systemImage: "paperplane.fill") }
+                        .prominentButton().fixedSize().accessibilityLabel(tr("An Drucker senden"))
+                        .disabled(model.engine == nil || !model.hasToolpaths || model.checkingPrinter)
+                }
                 }
                 options
             }
@@ -658,10 +665,13 @@ private struct WorkspaceView: View {
             Picker(tr("Sprache"), selection: Binding(get: { language }, set: { language = $0; languageChanged = $0 != AppLanguage.current.rawValue })) {
                 ForEach(AppLanguage.allCases, id: \.rawValue) { Text($0.name) }
             }.pickerStyle(.menu)
+            Button(tr("Über MobileSlicer"), systemImage: "info.circle") { showAbout = true }
+            Link(destination: AboutView.issues) { Label(tr("Problem melden"), systemImage: "exclamationmark.bubble") }
         } label: {
             Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(tr("App-Optionen"))
+        .sheet(isPresented: $showAbout) { AboutView() }
         .alert(tr("Sprache geändert"), isPresented: $languageChanged) { Button("OK") {} } message: {
             Text(tr("Schließe die App ganz und öffne sie neu, dann gilt die neue Sprache. Sichere vorher dein Projekt."))
         }
@@ -858,10 +868,14 @@ private struct WorkspaceView: View {
                 // Slicing again would give the same result. The button returns as soon as something changes.
                 if model.area == .edit {
                     sideAction(tr("Vorschau")) { navigate(.preview) }
-                } else {
+                } else if model.usesBambuFiles {
                     sideAction("Export") { Task { await model.exportSliced3MF() } }
                 }
-                mainAction(tr("An Drucker senden"), "paperplane.fill") { Task { await model.startSending() } }
+                if model.usesBambuFiles {
+                    mainAction(tr("An Drucker senden"), "paperplane.fill") { Task { await model.startSending() } }
+                } else {
+                    mainAction(tr("G-Code exportieren"), "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
+                }
             } else {
                 mainAction(tr("Slicen"), "scissors") { Task { await model.startSlice() } }
                     .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)

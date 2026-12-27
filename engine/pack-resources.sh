@@ -5,8 +5,8 @@
 # bei Bedarf nur eine Auswahl gepackt. Hier: alle noetigen Laufzeitdaten ohne Desktop-WebView/HMS/Icon.icns.
 set -euo pipefail
 
-ORCA_SRC="${ORCA_SRC:-/home/dado-build/mobileslicer/engine-build/src/orcaslicer-src}"
-OUT="${1:-/home/dado-build/mobileslicer/engine-build/dist/resources}"
+ORCA_SRC="${ORCA_SRC:-${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/src/orcaslicer-src}"
+OUT="${1:-${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}/dist/resources}"
 MODE="${2:-}"
 
 echo ">>> Erzeuge App-Ressourcen in: $OUT"

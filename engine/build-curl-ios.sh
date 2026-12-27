@@ -2,7 +2,7 @@
 # Baut libcurl statisch fuer arm64-apple-ios17.0 gegen unser vorhandenes OpenSSL 1.1.1w + ZLIB 1.2.13.
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 DL="$ROOT/dl-cache"
 B="$ROOT/build-deps-ios"
 PREFIX="$ROOT/deps-ios"

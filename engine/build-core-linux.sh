@@ -2,7 +2,7 @@
 # Baut liborcacore.a + core_smoke_test fuer Linux x86_64 und fuehrt den End-to-End-Test aus.
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_SRC="$ROOT/src/orcaslicer-src"
 ANDROID_REF="$ROOT/src/orcaslicer-android"
 B="${MS_CORE_BUILD_DIR:-$ROOT/build-core-linux}"

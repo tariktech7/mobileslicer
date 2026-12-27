@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Echter Linux-Swift-Test von EngineClient + orca_core.h gegen build-core-linux/liborcacore.a (keine Attrappen!).
-# Aufruf: wsl -u dado-build bash app/check-core.sh
+# Aufruf: bash app/check-core.sh
 set -euo pipefail
 
-[ "$(id -u)" -ne 0 ] || { echo "Bitte mit wsl -u dado-build starten"; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "Bitte als normaler Nutzer starten, nicht als root"; exit 1; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="${MS_OUT:-$HOME/.cache/mobileslicer-kern}"
-ENGINE_BUILD="/home/dado-build/mobileslicer/engine-build"
+ENGINE_BUILD="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 DIST_RES="$ENGINE_BUILD/dist/resources"
 CORE_BUILD="${MS_CORE_BUILD_DIR:-$ENGINE_BUILD/build-core-linux}"
 SLIC3R_BUILD="$ENGINE_BUILD/build-libslic3r-linux"
 DEPS_LINUX="$ENGINE_BUILD/deps-linux"
-SWIFT_BIN="$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin"
+SWIFT_BIN="${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}"
 export PATH="$SWIFT_BIN:$PATH"
 
 [ -f "$CORE_BUILD/liborcacore.a" ] || { echo "FEHLER: $CORE_BUILD/liborcacore.a fehlt"; exit 1; }

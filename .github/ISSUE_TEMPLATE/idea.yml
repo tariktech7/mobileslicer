@@ -1,0 +1,10 @@
+name: Idea
+description: Something is missing or could work better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Describe the situation, not just the button. If OrcaSlicer or Bambu Studio has it, say where.
+    validations: { required: true }

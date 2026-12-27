@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Reproduzierbarer Komplett-Build fuer MobileSlicer Engine (iOS arm64 + Linux 20-mm-Wuerfeltest)
 # Aufruf: bash engine/build.sh [all|ios|linux|clean]
-# Alle Quellen und Build-Ausgaben bleiben in WSL unter /home/dado-build/mobileslicer/engine-build.
+# Alle Quellen und Build-Ausgaben bleiben in WSL unter ~/mobileslicer/engine-build (änderbar mit MS_ENGINE_ROOT).
 set -euo pipefail
 
 MODE="${1:-all}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_COMMIT=1ee0b730a1e6484e55a631dd567b41c986fc1d6a
 ANDROID_COMMIT=16b00a0
 

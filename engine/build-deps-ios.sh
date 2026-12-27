@@ -4,7 +4,7 @@
 set -euo pipefail
 
 WAVE="${1:-all}"
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_SRC="$ROOT/src/orcaslicer-src"
 DL="$ROOT/dl-cache"
 B="$ROOT/build-deps-ios"
@@ -13,8 +13,8 @@ NINJA="$ROOT/bin/ninja"
 TOOLCHAIN="$ROOT/stage/ios-arm64.cmake"
 REPORT="$ROOT/deps-ios-report.txt"
 
-SWIFT_BIN=/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin
-SDK_BUNDLE=/home/dado-build/.swiftpm/swift-sdks/darwin.artifactbundle
+SWIFT_BIN="${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}"
+SDK_BUNDLE="${MS_DARWIN_SDK_BUNDLE:-$HOME/.swiftpm/swift-sdks/darwin.artifactbundle}"
 IOS_SYSROOT="$SDK_BUNDLE/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk"
 IOS_MIN="17.0"
 IOS_TRIPLE="arm64-apple-ios${IOS_MIN}"

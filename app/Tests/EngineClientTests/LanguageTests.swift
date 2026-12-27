@@ -34,4 +34,18 @@ final class LanguageTests: XCTestCase {
             }
         }
     }
+
+    func testLicenseComesWithTheApp() {
+        XCTAssertTrue(LicenseFile.text.contains("GNU AFFERO GENERAL PUBLIC LICENSE"))
+        XCTAssertTrue(LicenseFile.text.contains("END OF TERMS AND CONDITIONS"))
+    }
+
+    func testProfileNamesOfAllMakers() {
+        let x1 = ["Bambu Lab X1 0.2 nozzle", "Bambu Lab X1 0.4 nozzle"]
+        XCTAssertEqual(BambuModel.profile(for: "Bambu Lab X1", nozzle: 0.4, among: x1), x1[1])
+        XCTAssertEqual(BambuModel.profile(for: "Creality K1", nozzle: 0.6, among: ["Creality K1 (0.4 nozzle)", "Creality K1 (0.6 nozzle)"]), "Creality K1 (0.6 nozzle)")
+        XCTAssertEqual(BambuModel.profile(for: "Prusa MK4S HF", nozzle: 0.4, among: ["Prusa MK4S HF0.6 nozzle", "Prusa MK4S HF0.4 nozzle"]), "Prusa MK4S HF0.4 nozzle")
+        XCTAssertEqual(BambuModel.profile(for: "SH65 IDRE", nozzle: 0.4, among: ["SH65 IDRE COPY MODE (0.4 nozzle)", "SH65 IDRE (0.4 nozzle)"]), "SH65 IDRE (0.4 nozzle)")
+        XCTAssertNil(BambuModel.profile(for: "X", nozzle: 0.4, among: []))
+    }
 }

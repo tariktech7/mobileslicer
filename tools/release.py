@@ -19,9 +19,9 @@ MAIN = Path(subprocess.check_output(["git", "rev-parse", "--path-format=absolute
 OUT = MAIN / "build" / "github"
 OWNER, REPO = "tariktech7", "mobileslicer"
 RAW = f"https://raw.githubusercontent.com/{OWNER}/{REPO}/main"
-PUBLIC = ["app", "PrinterKit", "engine", "LICENSE", "THIRD_PARTY.md", "CLAUDE.md", "CONTRIBUTING.md",
+PUBLIC = ["app", "PrinterKit", "engine", "LICENSE", "THIRD_PARTY.md", "CLAUDE.md", "CONTRIBUTING.md", "BUILDING.md",
           "tools/release.py", "tools/check_private.py", ".github"]
-RULES = PUBLIC[-5:]  # erscheinen auch ohne neue App-Version
+RULES = PUBLIC[-7:]  # erscheinen auch ohne neue App-Version
 BUNDLE_ID = "com.dadoit.mobileslicer"
 # Persönliche Angaben und Geheimnisse, die nie öffentlich werden dürfen.
 # Rundrufadressen (.255) stehen fest in OrcaSlicer.
@@ -101,13 +101,13 @@ def write_pages(info, ipa, note):
     versions = [entry] + [v for v in old if v["version"] != version]
     icon = f"{RAW}/app/Icon/AppIcon.png"
     source = {
-        "name": "MobileSlicer", "subtitle": "3D-Druck-Slicer für iPhone und iPad", "iconURL": icon,
+        "name": "MobileSlicer", "subtitle": "3D printing slicer for iPhone and iPad", "iconURL": icon,
         "website": f"https://github.com/{OWNER}/{REPO}", "tintColor": "#2EAD6B",
         "apps": [{
             "name": "MobileSlicer", "bundleIdentifier": BUNDLE_ID, "developerName": OWNER,
-            "subtitle": "Slicer auf Basis von OrcaSlicer",
-            "localizedDescription": "Testversion. STL und 3MF öffnen, bearbeiten, slicen und als Druckdatei teilen. "
-                                    "Auf Basis von OrcaSlicer, kein Produkt von Bambu Lab.",
+            "subtitle": "Slicer based on OrcaSlicer",
+            "localizedDescription": "Early beta. Open STL and 3MF files, edit, slice and share or send the print file. "
+                                    "Based on OrcaSlicer, not a product of Bambu Lab.",
             "iconURL": icon, "tintColor": "#2EAD6B", "category": "utilities", "versions": versions,
             # AltStore verweigert die Installation, wenn diese Liste nicht zur IPA passt.
             "appPermissions": {"entitlements": [],
@@ -186,7 +186,7 @@ def main():
     asset = OUT.parent / "MobileSlicer.ipa"
     shutil.copyfile(args.ipa, asset)
     if subprocess.run(["gh", "repo", "view", f"{OWNER}/{REPO}"], capture_output=True).returncode:
-        run("gh", "repo", "create", f"{OWNER}/{REPO}", "--public", "--description", "3D-Druck-Slicer für iPhone und iPad auf Basis von OrcaSlicer")
+        run("gh", "repo", "create", f"{OWNER}/{REPO}", "--public", "--description", "3D printing slicer for iPhone and iPad, based on OrcaSlicer")
         run("git", "remote", "add", "origin", f"https://github.com/{OWNER}/{REPO}.git", cwd=OUT)
     # Erst Code und Datei, dann apps.json sichtbar: Der Tag geht zuerst hoch, main zuletzt.
     run("git", "tag", "-f", tag, cwd=OUT)

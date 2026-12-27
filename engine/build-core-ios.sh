@@ -2,7 +2,7 @@
 # Baut liborcacore.a + core_smoke_test fuer arm64-apple-ios17.0 (OpenGL ES 3 ueber iOS-Framework).
 set -euo pipefail
 
-ROOT=/home/dado-build/mobileslicer/engine-build
+ROOT="${MS_ENGINE_ROOT:-$HOME/mobileslicer/engine-build}"
 ORCA_SRC="$ROOT/src/orcaslicer-src"
 ANDROID_REF="$ROOT/src/orcaslicer-android"
 B="${MS_CORE_BUILD_DIR:-$ROOT/build-core-ios}"
@@ -11,7 +11,7 @@ LOGS="${MS_CORE_LOGS_DIR:-$ROOT/logs}"
 TOOLCHAIN="$ROOT/stage/ios-arm64.cmake"
 JOBS="${JOBS:-4}"
 
-export PATH="$ROOT/bin:/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin:$PATH"
+export PATH="$ROOT/bin:${MS_SWIFT_TOOLCHAIN:-$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin}:$PATH"
 
 # 1. libcurl statisch fuer iOS bauen (falls noch nicht vorhanden)
 bash engine/build-curl-ios.sh
@@ -80,4 +80,4 @@ cmake --build "$B" -j "$JOBS" -- -k 0 2>&1 | tee "$LOGS/core-ios-build.log"
 echo "=== VERIFY iOS CORE ARTIFACTS ==="
 ls -lh "$B/liborcacore.a" "$B/liblibvgcode.a" "$B/deps_src/imgui/libimgui.a" "$B/deps_src/imguizmo/libimguizmo.a" "$B/deps_src/md4c/src/libmd4c-html.a" "$B/core_smoke_test"
 file "$B/core_smoke_test"
-/home/dado-build/.local/share/swiftly/toolchains/6.4.0/usr/bin/llvm-objdump --macho --dylibs-used "$B/core_smoke_test"
+llvm-objdump --macho --dylibs-used "$B/core_smoke_test"

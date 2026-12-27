@@ -1,0 +1,46 @@
+# Building MobileSlicer
+
+Everything is built on Linux, including the iPhone app. It works on Ubuntu 24.04, also inside WSL on Windows. Building on a Mac is untested.
+
+Run all commands in the root folder of this repository, as a normal user and not as root. Avoid spaces in the engine folder.
+
+## What you need
+
+- `sudo apt install build-essential clang cmake curl git unzip zip python3 autoconf automake libtool pkg-config libgl1-mesa-dev libegl1-mesa-dev libcurl4-openssl-dev`
+- [Swift](https://www.swift.org/install/linux/) 6.4, installed with swiftly
+- the iOS SDK from Xcode as a Swift SDK called `darwin`. [xtool](https://github.com/xtool-org/xtool) creates it from an Xcode download with your own Apple account. We can't share it, it belongs to Apple.
+- about 8 GB of memory and 30 GB of free space
+
+| Variable | Default |
+|---|---|
+| `MS_ENGINE_ROOT` | `~/mobileslicer/engine-build`, all sources and build results of the engine |
+| `MS_SWIFT_TOOLCHAIN` | `~/.local/share/swiftly/toolchains/6.4.0/usr/bin` |
+| `MS_DARWIN_SDK_BUNDLE` | `~/.swiftpm/swift-sdks/darwin.artifactbundle` |
+| `JOBS` | number of parallel jobs. Use 2 if memory runs out |
+
+## Only the app or the printer connection
+
+You don't need the engine for this. Both scripts run the tests and compile for iOS.
+
+```
+bash app/check.sh
+bash PrinterKit/check.sh
+```
+
+## Everything
+
+These steps grew one by one. A complete build from an empty folder has not been confirmed yet, so please open an issue if a step fails.
+
+```
+bash engine/build.sh all           # sources, libraries and libslic3r for iOS and Linux
+bash engine/build-core-linux.sh    # Orca core for tests on Linux
+bash engine/build-core-ios.sh      # Orca core for iPhone and iPad
+bash engine/package-ios-dist.sh    # collects libraries and resources
+bash app/build-ipa.sh              # unsigned app file
+```
+
+The app file is `~/.cache/mobileslicer-kern/MobileSlicer-unsigned.ipa`. Install it with AltStore or SideStore, which sign it with your Apple ID.
+
+Tests against the real core on Linux: `app/check-core.sh`, `app/check-editor.sh`, `app/check-first-run.sh` and `app/check-preview.sh`.
+
+Details about the engine, in German: [engine/README.md](engine/README.md).

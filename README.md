@@ -1,73 +1,70 @@
-<p align="center"><img src="docs/titelbild.png" alt="MobileSlicer: 3D-Modelle direkt auf iPhone und iPad slicen" width="100%"></p>
+<p align="center"><img src="docs/titelbild.png" alt="MobileSlicer: slice 3D models right on your iPhone and iPad" width="100%"></p>
 
 <p align="center">
-  <a href="https://github.com/tariktech7/mobileslicer/releases/latest"><img src="https://img.shields.io/github/v/release/tariktech7/mobileslicer?label=Version&color=2ead6b&style=flat-square" alt="Neueste Version"></a>
-  <img src="https://img.shields.io/badge/iPhone%20und%20iPad-Testversion-12241b?style=flat-square" alt="Testversion für iPhone und iPad">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/Lizenz-AGPL--3.0-12241b?style=flat-square" alt="Lizenz AGPL-3.0"></a>
+  <a href="https://github.com/tariktech7/mobileslicer/releases/latest"><img src="https://img.shields.io/github/v/release/tariktech7/mobileslicer?label=Version&color=2ead6b&style=flat-square" alt="Latest version"></a>
+  <img src="https://img.shields.io/badge/iPhone%20and%20iPad-early%20beta-12241b?style=flat-square" alt="Early beta for iPhone and iPad">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-12241b?style=flat-square" alt="License AGPL-3.0"></a>
 </p>
 
-MobileSlicer öffnet STL- und 3MF-Dateien, bearbeitet sie und macht daraus eine fertige Druckdatei, alles auf dem Gerät. Im Inneren arbeitet die Engine von [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
+MobileSlicer opens STL and 3MF files, lets you edit them and turns them into a print file, all on the device. Inside runs the engine of [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer). No cloud, no account, no ads.
 
-*A 3D printing slicer for iPhone and iPad, built on the OrcaSlicer engine. Test version, in English and German.*
+| Edit | Paint | Settings | Preview |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/iphone-edit.png" alt="Three models on the build plate on an iPhone" width="200"> | <img src="docs/iphone-paint.png" alt="Painting colors onto a model" width="200"> | <img src="docs/iphone-settings.png" alt="Print settings with a pinned 3D window" width="200"> | <img src="docs/iphone-preview.png" alt="Sliced models with toolpaths, print time and filament use" width="200"> |
 
-| Modell | Druckwege | Schicht für Schicht |
-|:---:|:---:|:---:|
-| <img src="docs/modell.png" alt="Grüne Modelle auf der Druckplatte" width="280"> | <img src="docs/druckwege.png" alt="Dieselben Modelle als Druckwege, nach Linientyp gefärbt" width="280"> | <img src="docs/schicht.png" alt="Vase auf halber Höhe aufgeschnitten, die Füllung ist sichtbar" width="280"> |
+<p align="center"><img src="docs/ipad-preview.png" alt="Toolpath preview next to the settings on an iPad" width="820"></p>
 
-<p align="center"><sub>Gezeichnet mit der 3D-Ansicht der App.</sub></p>
+<p align="center"><sub>Taken in version 1.0.8 with sample models. Details may look different in newer versions.</sub></p>
 
-## Installieren
+## Install
 
-1. [AltStore](https://altstore.io) oder [SideStore](https://sidestore.io) auf dem iPhone oder iPad einrichten.
-2. Dort unter **Quellen** diese Adresse hinzufügen:
+You need [AltStore](https://altstore.io) or [SideStore](https://sidestore.io). The app is not in the App Store.
+
+1. Set up AltStore or SideStore on your iPhone or iPad.
+2. Add this address under **Sources**:
 
    ```
    https://raw.githubusercontent.com/tariktech7/mobileslicer/main/apps.json
    ```
 
-3. MobileSlicer installieren. Neue Versionen erscheinen danach als Update.
+3. Install MobileSlicer. New versions show up there as updates.
 
-Die App-Datei gibt es auch einzeln unter [Releases](https://github.com/tariktech7/mobileslicer/releases/latest).
+With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideStore renew them, but you have to open them in time. You can also download the app file from [Releases](https://github.com/tariktech7/mobileslicer/releases/latest).
 
-## Was die App kann
+## What it can do
 
-**Bearbeiten.** Bewegen, drehen, skalieren, schneiden, auf eine Fläche legen, anordnen und mehrere Platten nutzen. Farbe, Stützen und Naht lassen sich direkt auf das Modell malen.
+- **Edit:** move, rotate, scale, cut, lay on face, arrange, use several plates, add basic shapes and negative parts. Paint colors, supports and seams onto the model.
+- **Settings:** the profiles and settings of OrcaSlicer, grouped like on the desktop. The ones you change most are under Favorites. Save your own process profiles.
+- **Preview:** toolpaths by line type, speed or filament, layer by layer.
+- **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code to export.
+- **Bambu Lab on your home network:** read the filaments in the AMS and the installed nozzles, and send the print file to the printer's storage. This works without LAN-only mode. Only tested with an H2D so far.
+- **Calibration:** temperature, flow, pressure advance, retraction and more.
+- **Languages:** English and German.
 
-**Einstellen.** Die Profile und Einstellungen von OrcaSlicer, sortiert wie am PC. Wände, Schichthöhe und Füllung liegen zusätzlich unter „Favorites“ (Deutsch: „Häufig“).
-
-**Prüfen.** Druckwege nach Linientyp, Tempo oder Filament ansehen und mit dem Regler durch die Schichten gehen.
-
-**Abgleichen.** Filamente im AMS und die Düsen eines Bambu-Lab-Druckers im Heimnetz auslesen und ins Projekt übernehmen. Getestet bisher nur mit dem H2D.
-
-**Senden.** Die fertige Druckdatei per WLAN auf den Speicher eines Bambu-Lab-Druckers laden, ohne LAN-only-Modus. Ganz neu und bisher kaum erprobt.
-
-**Kalibrieren.** Testdrucke unter anderem für Temperatur, Fluss, Pressure Advance und Rückzug.
-
-**Sprache.** Englisch ist voreingestellt, Deutsch wählst du unter Projekte über das Zahnrad.
-
-## Stand
+## What to expect
 
 > [!WARNING]
-> MobileSlicer ist eine frühe Testversion. Sieh dir jede Druckdatei vor dem Start in der Vorschau an und bleib beim ersten Druck dabei.
+> This is an early beta. Check every print file in the preview and stay with the printer for the first print.
 
-- **Der Druckstart** geht noch nicht aus der App heraus. Sie lädt die Datei auf den Drucker, gestartet wird in Bambu Handy oder am Display.
-- **STEP-Dateien** lassen sich noch nicht öffnen.
-- **iOS 17** ist ungetestet, vermutlich braucht die App iOS 18 oder neuer.
+- **Starting a print** does not work from the app yet. It copies the file to the printer, you start it in Bambu Handy or on the printer's screen.
+- **Other printers than the H2D:** slicing is checked automatically for a few models, but nobody has reported a real print yet. If you try one, please [tell us](https://github.com/tariktech7/mobileslicer/issues/new/choose).
+- **STEP files** cannot be opened yet.
+- **iOS 17** is untested. The app probably needs iOS 18 or newer.
 
-Etwas klappt nicht? Beschreib es am besten mit einem Screenshot unter [Issues](https://github.com/tariktech7/mobileslicer/issues).
+## Help out
 
-## Quellcode
+Testing helps most right now. [Report a problem or suggest something](https://github.com/tariktech7/mobileslicer/issues/new/choose), or pick a task from [CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Ordner | Inhalt |
+| Folder | Content |
 |---|---|
-| [`app`](app) | die App in SwiftUI |
-| [`engine`](engine) | Bau der OrcaSlicer-Engine für iOS, samt Anpassungen |
-| [`PrinterKit`](PrinterKit) | Verbindung zu den Druckern |
+| [`app`](app) | the app in SwiftUI |
+| [`engine`](engine) | builds the OrcaSlicer engine for iOS, including our patches |
+| [`PrinterKit`](PrinterKit) | connection to the printers |
 
-Zu jeder Version gehört der Stand mit dem gleichnamigen Tag. Wie die Engine gebaut wird, steht in [engine/README.md](engine/README.md).
+[BUILDING.md](BUILDING.md) explains how to build it. Each version has a tag with its source code. Code comments and texts are mostly German, questions in English are fine.
 
-## Lizenz und Dank
+## License and credits
 
-[AGPL-3.0](LICENSE). MobileSlicer baut auf [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) und dem [Android-Port von LucasCoraca](https://github.com/LucasCoraca/orcaslicer-android) auf. Alle verwendeten Projekte stehen in [THIRD_PARTY.md](THIRD_PARTY.md).
+[AGPL-3.0](LICENSE). MobileSlicer builds on [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) and the [Android port by LucasCoraca](https://github.com/LucasCoraca/orcaslicer-android). All projects used are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-Kein Produkt von Bambu Lab oder OrcaSlicer und nicht mit ihnen verbunden.
+Not a product of Bambu Lab or OrcaSlicer and not affiliated with them.

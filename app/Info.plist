@@ -8,8 +8,8 @@
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleName</key><string>MobileSlicer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.10</string>
-    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>1.0.11</string>
+    <key>CFBundleVersion</key><string>11</string>
     <key>UILaunchScreen</key><dict/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>MobileSlicer reads the printer status and the loaded filaments and sends your print files to the printer in your local network.</string>

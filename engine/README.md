@@ -12,9 +12,9 @@ Nachweis aus Auftrag 03: **OrcaSlicer `libslic3r` und alle 23 benötigten statis
 | iOS-Compiler & Tools | Swift 6.4 Toolchain (`clang` 21.0.0, `clang++`, `ld64.lld`, `llvm-ar`, `llvm-ranlib`) |
 | Apple SDK | `darwin.artifactbundle` (`iPhoneOS27.3.sdk`, Deployment Target `iOS 17.0`) |
 | Linux-Host-Compiler | System `clang`/`clang++` 18.1.3 (Engine), GCC 13.3.0 (einzelne Linux-Deps) |
-| Build-System | CMake 3.28.3 + lokales `ninja` v1.12.1 unter `/home/dado-build/mobileslicer/engine-build/bin/` |
+| Build-System | CMake 3.28.3 + lokales `ninja` v1.12.1 unter `~/mobileslicer/engine-build/bin/` |
 
-Alle Upstream-Quellen, Downloads und Build-Ausgaben liegen außerhalb von Git in WSL unter `/home/dado-build/mobileslicer/engine-build/`.
+Alle Upstream-Quellen, Downloads und Build-Ausgaben liegen außerhalb von Git in WSL unter `~/mobileslicer/engine-build/`.
 
 ## Reproduzierbarer Aufruf
 
@@ -156,7 +156,7 @@ Ausgeführt mit `build-libslic3r-linux/ms_engine_test cube20.stl cube20.gcode` (
 
 - **Gebaut:** `liborcacore.a` (**64 MB**) und `core_smoke_test` (**56 MB**) für Linux x86_64 über den **unveränderten** Header `app/Engine/include/orca_core.h` (Adapter: `engine/core/orca_core.cpp`, `engine/core/Host.cpp`, `engine/core/PluginsDisabled.cpp`, `engine/core/generate_cmake.py`, `engine/core/CMakeLists.txt`).
 - **Weggelassen (ohne Absturz, klarer Fehler):** Python-Plugins, `uv`, FFMPEG, WebView, Bambu-Netzwerk-Plugin (`BBLNetworkPlugin`), STEP/OCCT. `plugins.status` liefert `{"error":"Python-Plugins sind in diesem Build deaktiviert."}`.
-- **Ressourcen (`engine/pack-resources.sh`):** **165 MB** unter `/home/dado-build/mobileslicer/engine-build/dist/resources` (inkl. `info/nozzle_info.json`, `shaders/ES` 248 KB, `i18n/de` + `i18n/en` 2,3 MB, `profiles/` 102 MB, `fonts/` 36 MB, `images/` 25 MB). Der frühere `nozzle_info.json`-Fehler ist behoben.
+- **Ressourcen (`engine/pack-resources.sh`):** **165 MB** unter `~/mobileslicer/engine-build/dist/resources` (inkl. `info/nozzle_info.json`, `shaders/ES` 248 KB, `i18n/de` + `i18n/en` 2,3 MB, `profiles/` 102 MB, `fonts/` 36 MB, `images/` 25 MB). Der frühere `nozzle_info.json`-Fehler ist behoben.
 - **Linux-End-to-End-Test (`core_smoke_test` + `engine/tests/verify_3mf.py`):**
   - `orca_init` (Deutsch, `error: ""`, `version: 2.3.1`), `presets.select`: **„Bambu Lab H2D 0.4 nozzle“** (`bbl:true`, `extruders:2`), **`Bambu PLA Basic @BBL H2D`**, **`0.20mm Standard @BBL H2D`**.
   - `project.load` (`cube20.stl`, 20×20×20 mm), `object.transform` (`offset: [180,160,10]`), `config.set` (`sparse_infill_density: "20%"`).
@@ -200,7 +200,7 @@ Alle folgenden Bereiche sind bewusst nicht enthalten; ihre Befehle stürzen nich
 
 ### Fertiger Ausgabeordner für die App (`engine/package-ios-dist.sh`)
 
-Pfad in WSL: `/home/dado-build/mobileslicer/engine-build/dist/` (**338 MB** gesamt):
+Pfad in WSL: `~/mobileslicer/engine-build/dist/` (**338 MB** gesamt):
 - `include/orca_core.h` (**8 KB**, unverändert aus `app/Engine/include/orca_core.h`)
 - `lib/*.a` (**174 MB**, **60** statische `arm64-apple-ios17.0`-Archive inkl. `liborcacore.a`, `liblibslic3r.a`, `liblibvgcode.a`, `libimgui.a`, `libimguizmo.a`, `libmd4c-html.a`, `libcurl.a`, OpenVDB, OpenCV, Assimp, Boost, OpenSSL, TBB, CGAL/GMP/MPFR)
 - `resources/` (**165 MB**, Profile 102 MB, Fonts 36 MB, Images 25 MB, `i18n/de` + `i18n/en` 2,3 MB, `shaders/ES` 248 KB, `info/nozzle_info.json` u. a.)
@@ -209,14 +209,14 @@ Pfad in WSL: `/home/dado-build/mobileslicer/engine-build/dist/` (**338 MB** gesa
 ### Testaufruf für Claude (Abnahme)
 
 ```bash
-# 1. Linux-End-to-End-Test + 3MF-Prüfung (als dado-build)
-wsl -u dado-build -e bash -c "rm -rf /home/dado-build/mobileslicer/engine-build/test-verify && mkdir -p /home/dado-build/mobileslicer/engine-build/test-verify/data && python3 engine/tests/generate_cube.py /home/dado-build/mobileslicer/engine-build/test-verify/cube20.stl && timeout 180 /home/dado-build/mobileslicer/engine-build/build-core-linux/core_smoke_test /home/dado-build/mobileslicer/engine-build/dist/resources /home/dado-build/mobileslicer/engine-build/test-verify/data /home/dado-build/mobileslicer/engine-build/test-verify/cube20.stl /home/dado-build/mobileslicer/engine-build/test-verify/plate.gcode.3mf /home/dado-build/mobileslicer/engine-build/test-verify/project.3mf; python3 engine/tests/verify_3mf.py /home/dado-build/mobileslicer/engine-build/test-verify/plate.gcode.3mf /home/dado-build/mobileslicer/engine-build/test-verify/project.3mf"
+# 1. Linux-End-to-End-Test + 3MF-Prüfung
+bash -c "rm -rf ~/mobileslicer/engine-build/test-verify && mkdir -p ~/mobileslicer/engine-build/test-verify/data && python3 engine/tests/generate_cube.py ~/mobileslicer/engine-build/test-verify/cube20.stl && timeout 180 ~/mobileslicer/engine-build/build-core-linux/core_smoke_test ~/mobileslicer/engine-build/dist/resources ~/mobileslicer/engine-build/test-verify/data ~/mobileslicer/engine-build/test-verify/cube20.stl ~/mobileslicer/engine-build/test-verify/plate.gcode.3mf ~/mobileslicer/engine-build/test-verify/project.3mf; python3 engine/tests/verify_3mf.py ~/mobileslicer/engine-build/test-verify/plate.gcode.3mf ~/mobileslicer/engine-build/test-verify/project.3mf"
 
 # 2. Bereits erzeugte Exportdateien sofort prüfen
-wsl -u dado-build -e python3 engine/tests/verify_3mf.py /home/dado-build/mobileslicer/engine-build/test-run-linux/plate.gcode.3mf /home/dado-build/mobileslicer/engine-build/test-run-linux/project.3mf
+python3 engine/tests/verify_3mf.py ~/mobileslicer/engine-build/test-run-linux/plate.gcode.3mf ~/mobileslicer/engine-build/test-run-linux/project.3mf
 
 # 3. iOS-Artefakte & Symbole prüfen
-wsl -u dado-build -e bash engine/package-ios-dist.sh
+bash engine/package-ios-dist.sh
 ```
 
 ### Offen / Was erst auf echtem iPhone/iPad geprüft werden kann

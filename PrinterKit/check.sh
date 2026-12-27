@@ -1,9 +1,9 @@
 #!/bin/bash
 # Tests unter Linux und Build für iOS. Aufruf unter Windows im Projektordner:
-#   wsl -u dado-build bash PrinterKit/check.sh
+#   bash PrinterKit/check.sh
 # Nicht als root starten, sonst entstehen fremde Sperrdateien im gemeinsamen Swift-Cache.
 set -o pipefail
-[ "$(id -u)" -ne 0 ] || { echo "Bitte mit: wsl -u dado-build"; exit 1; }
+[ "$(id -u)" -ne 0 ] || { echo "Bitte als normaler Nutzer starten, nicht als root"; exit 1; }
 export PATH="$HOME/.local/share/swiftly/toolchains/6.4.0/usr/bin:$PATH"
 cd "$(dirname "$0")" || exit 1
 OUT="$HOME/.cache/mobileslicer"; mkdir -p "$OUT"

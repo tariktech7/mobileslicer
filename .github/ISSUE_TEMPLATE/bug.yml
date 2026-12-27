@@ -1,0 +1,41 @@
+name: Problem
+description: Something doesn't work, looks wrong or the app closes
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Please leave out serial numbers, access codes, IP addresses, names and private print files. English or German is fine.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead? Copy error messages word for word.
+      placeholder: |
+        1. Opened a 3MF with two plates
+        2. Tapped Slice
+        3. …
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: "Projects tab, gear icon, About MobileSlicer"
+      placeholder: "1.0.11"
+    validations: { required: true }
+  - type: input
+    id: device
+    attributes:
+      label: iPhone or iPad and iOS version
+      placeholder: "iPhone 15, iOS 26.2"
+    validations: { required: true }
+  - type: input
+    id: printer
+    attributes:
+      label: Printer model selected in the app
+      placeholder: "Prusa MK4S, 0.4 mm nozzle"
+  - type: textarea
+    id: more
+    attributes:
+      label: Screenshots and more
+      description: Check pictures for the printer's name, serial number and notifications first.

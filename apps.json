@@ -1,6 +1,6 @@
 {
   "name": "MobileSlicer",
-  "subtitle": "3D-Druck-Slicer für iPhone und iPad",
+  "subtitle": "3D printing slicer for iPhone and iPad",
   "iconURL": "https://raw.githubusercontent.com/tariktech7/mobileslicer/main/app/Icon/AppIcon.png",
   "website": "https://github.com/tariktech7/mobileslicer",
   "tintColor": "#2EAD6B",
@@ -9,12 +9,21 @@
       "name": "MobileSlicer",
       "bundleIdentifier": "com.dadoit.mobileslicer",
       "developerName": "tariktech7",
-      "subtitle": "Slicer auf Basis von OrcaSlicer",
-      "localizedDescription": "Testversion. STL und 3MF öffnen, bearbeiten, slicen und als Druckdatei teilen. Auf Basis von OrcaSlicer, kein Produkt von Bambu Lab.",
+      "subtitle": "Slicer based on OrcaSlicer",
+      "localizedDescription": "Early beta. Open STL and 3MF files, edit, slice and share or send the print file. Based on OrcaSlicer, not a product of Bambu Lab.",
       "iconURL": "https://raw.githubusercontent.com/tariktech7/mobileslicer/main/app/Icon/AppIcon.png",
       "tintColor": "#2EAD6B",
       "category": "utilities",
       "versions": [
+        {
+          "version": "1.0.11",
+          "buildVersion": "11",
+          "date": "2026-12-27",
+          "localizedDescription": "Printers of all makers can now be selected, more than 450 models. Printers that are not from Bambu Lab get plain G-code to export. New under the gear icon: About MobileSlicer with license and source code, and a link to report problems.",
+          "size": 100301850,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.11/MobileSlicer.ipa"
+        },
         {
           "version": "1.0.10",
           "buildVersion": "10",

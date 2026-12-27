@@ -51,3 +51,11 @@ public func tr(_ phrase: Phrase) -> String { phrase.text(in: .current) }
 
 /// The same for a text that is only known at run time, such as the name of a tab.
 public func tr(name: String) -> String { AppLanguage.current == .german ? name : AppLanguage.translations[name] ?? name }
+
+public enum LicenseFile {
+    /// The AGPL has to come with the app itself, a link is not enough.
+    public static var text: String {
+        guard let url = Bundle.module.url(forResource: "LICENSE", withExtension: "txt") else { return "" }
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+}
