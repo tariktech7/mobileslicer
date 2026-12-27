@@ -48,8 +48,12 @@ struct PrinterSyncReview: Identifiable {
                                        ids: catalog.ids, selections: selections)
     }
 
+    private var isBambu: Bool { printer.host == nil }
+
     var needsPreflight: Bool {
-        !online || printer.model == nil || printer.bed == nil || haveBedMismatch || !machineWarnings.isEmpty
+        if !project.excessUsedFilaments.isEmpty { return true }
+        guard isBambu else { return false }
+        return !online || printer.model == nil || printer.bed == nil || haveBedMismatch || !machineWarnings.isEmpty
             || catalog == nil || catalogError != nil || matches().contains { !$0.warnings.isEmpty }
             || matches().contains { $0.profile != nil && $0.profile?.id != $0.filament.profileName }
             || (project.nozzleDiameters.count > 1 && project.filaments.contains { $0.nozzleID == nil })
@@ -99,7 +103,7 @@ struct PrinterSyncReviewView: View {
                             .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                     }
                     if review.purpose != .filaments { machineCards }
-                    if review.purpose != .openedProject { filamentCard }
+                    if review.purpose != .openedProject && (review.purpose == .filaments || review.printer.host == nil) { filamentCard }
                 }
                 .padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
@@ -120,7 +124,7 @@ struct PrinterSyncReviewView: View {
 
     private var title: String {
         switch review.purpose {
-        case .filaments: tr("Filamente übernehmen")
+        case .filaments: tr("Filamente synchronisieren")
         case .openedProject: tr("Druckplatte")
         case .slice: tr("Vor dem Slicen")
         case .export: tr("Vor dem Export")
@@ -167,7 +171,8 @@ struct PrinterSyncReviewView: View {
     private var findings: Int { cards.count + (filamentsDiffer ? 1 : 0) }
 
     private var filamentsDiffer: Bool {
-        review.catalogError != nil || rows.contains { !$0.warnings.isEmpty || ($0.profile != nil && $0.profile?.id != $0.filament.profileName) }
+        guard review.purpose == .filaments || review.printer.host == nil else { return false }
+        return review.catalogError != nil || rows.contains { !$0.warnings.isEmpty || ($0.profile != nil && $0.profile?.id != $0.filament.profileName) }
     }
 
     // MARK: One card per finding, each with the one button that fixes it
@@ -180,6 +185,19 @@ struct PrinterSyncReviewView: View {
 
     private var cards: [Card] {
         var result: [Card] = []
+        let isBambu = review.printer.host == nil
+        let excess = review.purpose == .filaments ? review.project.excessFilaments : review.project.excessUsedFilaments
+        if !excess.isEmpty {
+            let list = excess.map { "Filament \($0 + 1)" }.joined(separator: ", ")
+            let text = review.purpose == .filaments
+                ? tr("Dein Drucker hat \(review.project.toolCount) Werkzeuge. Nicht zugeordnet: \(list).")
+                : tr("Dein Drucker hat \(review.project.toolCount) Werkzeuge, diese benutzten Filamente gehen damit nicht: \(list). Es wird nichts automatisch gelöscht.")
+            result.append(Card(id: "tooManyFilaments", icon: "exclamationmark.triangle",
+                               title: tr("Zu viele Filamente für diesen Drucker"),
+                               text: text,
+                               button: tr("Einstellungen öffnen"), decision: .settings))
+        }
+        guard isBambu else { return result }
         if review.printer.model == nil {
             result.append(Card(id: "model", icon: "printer", title: tr("Druckermodell fehlt"),
                                text: tr("Gib an, welches Modell du hast."), button: tr("Modell angeben"), decision: .printer))
@@ -240,6 +258,10 @@ struct PrinterSyncReviewView: View {
                     fixButton(tr("Filamentprofile öffnen")) { submit(.settings) }
                 }
             }
+            if review.purpose == .filaments, !review.project.singleExtruderMultiMaterial, review.project.toolCount > 1 {
+                Label(tr("Ohne gemeinsame Düse nutzt jedes Filament sein Werkzeug in derselben Reihenfolge."), systemImage: "info.circle")
+                    .font(.footnote).foregroundStyle(colors.secondary).padding(.horizontal, 4)
+            }
             if review.purpose != .filaments, review.project.nozzleDiameters.count > 1,
                review.project.filaments.contains(where: { $0.nozzleID == nil }) {
                 Label(tr("Welche Düse welches Filament druckt, legt die Automatik beim Slicen fest."), systemImage: "info.circle")
@@ -251,11 +273,18 @@ struct PrinterSyncReviewView: View {
     }
 
     private func filamentRow(_ row: PrinterSyncMatch) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let isBambu = review.printer.host == nil
+        let toolText = (!review.project.singleExtruderMultiMaterial && review.project.toolCount > 1)
+            ? (row.id < review.project.toolCount ? syncNozzleTitle(row.filament.nozzleID ?? row.id, isBambu: isBambu, count: review.project.toolCount) : tr("Kein Werkzeug"))
+            : nil
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 if review.purpose != .filaments || !review.fillingEmptyProject {
                     SyncSwatch(color: row.filament.color)
                     Text(row.filament.material ?? "Filament \(row.id + 1)").font(.subheadline.weight(.medium))
+                    if let toolText {
+                        Text("(\(toolText))").font(.caption).foregroundStyle(colors.secondary)
+                    }
                     Image(systemName: "arrow.right").font(.footnote).foregroundStyle(colors.secondary)
                         .accessibilityLabel("aus")
                 }
@@ -292,7 +321,7 @@ struct PrinterSyncReviewView: View {
             SyncSwatch(color: row.spool?.color)
             Text(row.spool?.title ?? tr("kein passendes Fach")).font(.subheadline)
             if let nozzle = row.spool?.nozzleID {
-                Text("· \(syncNozzleTitle(nozzle))").font(.footnote).foregroundStyle(colors.secondary)
+                Text("· \(syncNozzleTitle(nozzle, isBambu: review.printer.host == nil, count: review.project.toolCount))").font(.footnote).foregroundStyle(colors.secondary)
             }
         }
     }
@@ -320,7 +349,7 @@ struct PrinterSyncReviewView: View {
                 }
             case .filaments:
                 let eligible = rows.filter(\.canApply)
-                mainButton(eligible.count == 1 ? tr("1 Filament übernehmen") : tr("\(eligible.count) Filamente übernehmen"), "checkmark",
+                mainButton(eligible.count == 1 ? tr("1 Filament synchronisieren") : tr("\(eligible.count) Filamente synchronisieren"), "checkmark",
                            enabled: !eligible.isEmpty) { submit(.adoptFilaments(eligible)) }
                 if eligible.count != rows.count { note(tr("Die übrigen Filamente bleiben unverändert.")) }
             }
@@ -394,9 +423,9 @@ struct PrinterSyncReviewView: View {
         case .model(let expected, let installed):
             return tr("Projekt: \(expected)\nDein Drucker: \(installed)")
         case .nozzleDiameter(let id, let expected, let installed):
-            return tr("\(syncNozzleTitle(id))\nProjekt: \(expected.formatted(.number.locale(AppLanguage.current.locale))) mm\nIm Drucker: \(installed.formatted(.number.locale(AppLanguage.current.locale))) mm")
+            return tr("\(syncNozzleTitle(id, isBambu: review.printer.host == nil, count: review.project.toolCount))\nProjekt: \(expected.formatted(.number.locale(AppLanguage.current.locale))) mm\nIm Drucker: \(installed.formatted(.number.locale(AppLanguage.current.locale))) mm")
         case .nozzleMissing(let id):
-            return tr("\(syncNozzleTitle(id)) wurde vom Drucker nicht gemeldet. Prüfe Düsen und Profil.")
+            return tr("\(syncNozzleTitle(id, isBambu: review.printer.host == nil, count: review.project.toolCount)) wurde vom Drucker nicht gemeldet. Prüfe Düsen und Profil.")
         case .bed(let expected, _):
             let projectPlate = review.project.printer.bedType?.types.first { $0.value == expected }?.label ?? tr("andere Projektplatte")
             return tr("Projektplatte \(projectPlate), verbaut \(review.printer.bed?.label ?? "unbekannt").")

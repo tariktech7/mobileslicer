@@ -29,7 +29,7 @@ bash PrinterKit/check.sh
 
 ## Everything
 
-These steps grew one by one. A complete build from an empty folder has not been confirmed yet, so please open an issue if a step fails.
+All engine steps were run from an empty folder on Ubuntu 24.04 in December 2026. That took about two and a half hours with four jobs. Please open an issue if a step fails for you.
 
 ```
 bash engine/build.sh all           # sources, libraries and libslic3r for iOS and Linux

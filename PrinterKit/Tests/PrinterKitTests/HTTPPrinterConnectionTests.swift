@@ -517,12 +517,14 @@ final class HTTPPrinterConnectionTests: XCTestCase, @unchecked Sendable {
     func testInvalidAPIKeyAuthorizationAndFullStorage() async throws {
         for (host, expected) in [("bad-key.invalid", PrinterConnectionError.invalidAccessCode),
                                  ("forbidden.invalid", .authorizationRequired)] {
-            let printer = try makePrinter(.octoPrint, "http://" + host)
-            do {
-                try await printer.connect()
-                XCTFail("Expected HTTP authorization failure")
-            } catch {
-                XCTAssertEqual(error as? PrinterConnectionError, expected)
+            for kind in [HTTPPrinterKind.moonraker, .octoPrint] {
+                let printer = try makePrinter(kind, "http://" + host)
+                do {
+                    try await printer.connect()
+                    XCTFail("Expected HTTP authorization failure")
+                } catch {
+                    XCTAssertEqual(error as? PrinterConnectionError, expected)
+                }
             }
         }
         let full = try makePrinter(.octoPrint, "http://full.invalid")

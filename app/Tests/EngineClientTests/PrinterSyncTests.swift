@@ -201,4 +201,56 @@ final class PrinterSyncTests: XCTestCase {
         XCTAssertNil(BambuModel.name(serial: "ZZZTEST"))
         XCTAssertNil(BambuModel.name(serial: ""))
     }
+
+    func testModelsNameTheirConnectionOrNothing() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func host(_ model: String) throws -> String? {
+            try decoder.decode(PrinterModelInfo.self, from: Data("""
+            {"model":"\(model)","vendor":"Test","nozzle_diameter":"0.4","nozzle_selected":""}
+            """.utf8)).host
+        }
+        XCTAssertEqual(try host("Snapmaker U1"), "moonraker")
+        XCTAssertEqual(try host("Prusa MK4S"), "prusaLink")
+        XCTAssertNil(try host("Bambu Lab H2D"))
+        XCTAssertNil(try host("Invented Printer"))
+    }
+
+    func testMultiToolDirectFilamentMappingAndExcessUsedFilaments() {
+        // Without single_extruder_multi_material, filament n maps directly to tool n; beyond tool count is nil.
+        XCTAssertEqual(PrinterSync.resolveFilamentNozzleID(
+            slot: 0, extruderCount: 4, sliced: false, filamentMapMode: nil,
+            filamentMap: nil, physicalExtruderMap: [], singleExtruderMultiMaterial: false
+        ), 0)
+        XCTAssertEqual(PrinterSync.resolveFilamentNozzleID(
+            slot: 3, extruderCount: 4, sliced: false, filamentMapMode: nil,
+            filamentMap: nil, physicalExtruderMap: [], singleExtruderMultiMaterial: false
+        ), 3)
+        XCTAssertNil(PrinterSync.resolveFilamentNozzleID(
+            slot: 4, extruderCount: 4, sliced: false, filamentMapMode: nil,
+            filamentMap: nil, physicalExtruderMap: [], singleExtruderMultiMaterial: false
+        ))
+
+        let filaments = (0..<6).map {
+            SyncProjectFilament(slot: $0, profileName: nil, material: "PLA", color: nil, nozzleID: $0 < 4 ? $0 : nil)
+        }
+        let project = Project(
+            project: "Test", objects: [], selection: [], plates: [], currentPlate: 0,
+            dirty: false, canUndo: false, canRedo: false, onlyGcode: false,
+            undoName: "", redoName: "", canceled: nil
+        )
+        let preset = Preset(
+            name: "Toolchanger", label: "Toolchanger", compatible: true, dirty: false,
+            system: true, user: false, project: false, selected: true,
+            vendor: nil, color: nil, filamentType: nil, printerModel: "Toolchanger",
+            nozzleDiameter: nil, bedType: nil
+        )
+        let ctx = SyncEngineProject(
+            project: project, printer: preset, sourceFilaments: [], filaments: filaments,
+            nozzleDiameters: [:], bed: nil, bedOverride: nil,
+            singleExtruderMultiMaterial: false, toolCount: 4, usedFilamentSlots: [0, 2, 4, 5]
+        )
+        XCTAssertEqual(ctx.excessFilaments, [4, 5])
+        XCTAssertEqual(ctx.excessUsedFilaments, [4, 5])
+    }
 }

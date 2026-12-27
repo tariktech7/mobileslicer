@@ -6,13 +6,11 @@ import EngineClient
 import PrinterKit
 
 struct SyncPrinter: Codable, Equatable, Identifiable, Sendable {
-    /// Software that takes G-code and starts prints. nil is a Bambu Lab printer.
-    enum Host: String, Codable, Sendable { case moonraker, octoPrint }
-
     let id: UUID
     /// IP address of a Bambu Lab printer, otherwise the web address
     let address: String
-    var host: Host?
+    /// Connection kind for non-Bambu printers. nil is a Bambu Lab printer.
+    var host: PrinterHostKind?
     /// The user wants to see the live picture. Off unless switched on.
     var camera: Bool?
     var name: String
@@ -29,6 +27,8 @@ struct PrinterReading: Codable, Equatable, Sendable {
         let diameter: Double?
         let material, flow: String?
         let current, target: Double?
+        /// Tool name from the printer's own configuration
+        var name: String? = nil
     }
 
     struct AMS: Codable, Equatable, Identifiable, Sendable {
@@ -109,12 +109,44 @@ struct PrinterReading: Codable, Equatable, Sendable {
         chamberTemperature = state.chamber.current
     }
 
-    /// Klipper and OctoPrint know nothing about spools and nozzle sizes.
+    /// Non-Bambu printers report temperatures, optional multi-tool hotends (`snapshot.tools`) and filament slots (`snapshot.slots`).
     init(_ snapshot: PrinterSnapshot, time: Date = .now) {
         self.time = time
-        nozzles = snapshot.nozzle.current == nil ? [] : [Nozzle(id: 0, diameter: nil, material: nil, flow: nil,
-                                                                  current: snapshot.nozzle.current, target: snapshot.nozzle.target)]
-        units = []
+        if !snapshot.tools.isEmpty {
+            nozzles = snapshot.tools.sorted(by: { $0.id < $1.id }).map { tool in
+                Nozzle(id: tool.id, diameter: tool.diameter, material: nil, flow: nil,
+                       current: tool.temperature.current, target: tool.temperature.target, name: tool.name)
+            }
+        } else {
+            nozzles = snapshot.nozzle.current == nil ? [] : [Nozzle(id: 0, diameter: nil, material: nil, flow: nil,
+                                                                      current: snapshot.nozzle.current, target: snapshot.nozzle.target)]
+        }
+        let grouped = Dictionary(grouping: snapshot.slots, by: \.unit)
+        units = grouped.keys.sorted().map { unitID in
+            let unitSlots = (grouped[unitID] ?? []).sorted { $0.index < $1.index }
+            let spools = unitSlots.map { slot -> SyncSpool in
+                let occupancy: SyncSpool.Occupancy
+                if let loaded = slot.loaded { occupancy = loaded ? .occupied : .empty }
+                else if slot.active || slot.material?.isEmpty == false || slot.color != nil { occupancy = .occupied }
+                else { occupancy = .unknown }
+                let title = grouped.count > 1
+                    ? tr("Einheit \(slot.unit + 1) · Fach \(slot.index + 1)")
+                    : tr("Fach \(slot.index + 1)")
+                return SyncSpool(
+                    id: "slot-\(slot.unit)-\(slot.index)",
+                    title: title,
+                    nozzleID: nil,
+                    occupancy: occupancy,
+                    material: slot.material,
+                    presetID: nil,
+                    color: slot.color.flatMap { $0.alpha == 0 ? nil : SyncColor(red: $0.red, green: $0.green, blue: $0.blue) },
+                    percent: nil,
+                    grams: nil,
+                    active: slot.active && occupancy != .empty
+                )
+            }
+            return AMS(id: unitID, nozzle: nil, humidity: nil, spools: spools)
+        }
         external = []
         status = Self.text(snapshot.status)
         percent = snapshot.progressPercent.map { Int(min(100, max(0, $0))) }
@@ -154,6 +186,12 @@ struct PrinterReading: Codable, Equatable, Sendable {
 
 struct PrinterCredentials: Codable, Sendable, CustomStringConvertible, CustomReflectable {
     let serial, code: String
+    let user: String?
+    init(serial: String, code: String, user: String? = nil) {
+        self.serial = serial
+        self.code = code
+        self.user = user
+    }
     var description: String { "Druckerzugang" }
     var customMirror: Mirror { Mirror(self, children: [Mirror.Child]()) }
 }
@@ -175,10 +213,8 @@ enum PrinterSyncIssue: LocalizedError, Sendable {
         }
     }
 
-    static func webAddress(_ text: String, host: SyncPrinter.Host) throws -> URL {
-        let kind: HTTPPrinterKind = host == .moonraker ? .moonraker : .octoPrint
-        guard let url = kind.address(text) else { throw Self.webAddress }
-        return url
+    static func webAddress(_ text: String, host: PrinterHostKind) throws -> URL {
+        try PrinterHostConnector.address(text, kind: host)
     }
 
     static func validate(address: String, credentials: PrinterCredentials) throws {
@@ -231,12 +267,13 @@ enum PrinterKeychain {
     }
 }
 
-func syncNozzleTitle(_ id: Int?) -> String {
-    switch id {
-    case 0: tr("Düse rechts")
-    case 1: tr("Düse links")
-    case let id?: tr("Düse \(id)")
-    case nil: tr("Düse nicht zugeordnet")
+func syncNozzleTitle(_ id: Int?, isBambu: Bool = true, count: Int = 2, name: String? = nil) -> String {
+    if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }
+    guard let id else { return tr("Düse nicht zugeordnet") }
+    if isBambu && count == 2 {
+        if id == 0 { return tr("Düse rechts") }
+        if id == 1 { return tr("Düse links") }
     }
+    return tr("Werkzeug \(id + 1)")
 }
 #endif

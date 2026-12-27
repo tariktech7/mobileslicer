@@ -140,7 +140,8 @@ public enum PrinterSync {
                                                sliced: Bool,
                                                filamentMapMode: String?,
                                                filamentMap: [Int]?,
-                                               physicalExtruderMap: [Int]) -> Int? {
+                                               physicalExtruderMap: [Int],
+                                               singleExtruderMultiMaterial: Bool = true) -> Int? {
         let isManual = filamentMapMode == "Manual" || filamentMapMode == "Nozzle Manual"
         if (isManual || sliced),
            let filamentMap,
@@ -151,6 +152,9 @@ public enum PrinterSync {
         }
         if extruderCount == 1 {
             return physicalExtruderMap.first ?? 0
+        }
+        if !singleExtruderMultiMaterial, slot >= 0, slot < extruderCount {
+            return physicalNozzleID(forOrcaIndex: slot, physicalExtruderMap: physicalExtruderMap)
         }
         return nil
     }

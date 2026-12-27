@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import EngineClient
+import PrinterKit
 
 /// Equipment sheet opened from the circular button in the top-right header.
 @MainActor
@@ -32,7 +33,7 @@ struct PrinterDeckEquipmentSheet: View {
                         }
                         Spacer()
                         Button { store.synchronize() } label: {
-                            Label(tr("Synchronisieren"), systemImage: "arrow.clockwise")
+                            Label(tr("Aktualisieren"), systemImage: "arrow.clockwise")
                         }
                         .disabled(store.testing)
                     }.frame(minHeight: 44)
@@ -61,7 +62,8 @@ struct PrinterDeckEquipmentSheet: View {
                     if let nozzles = printer.reading?.nozzles, !nozzles.isEmpty {
                         ForEach(nozzles) { nozzle in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(printer.host == nil ? syncNozzleTitle(nozzle.id) : tr("Düse"))
+                                Text(syncNozzleTitle(nozzle.id, isBambu: printer.host == nil, count: nozzles.count,
+                                                     name: nozzle.name))
                                     .font(.subheadline.weight(.semibold))
                                 Text(nozzleDescription(nozzle))
                                     .font(.footnote).foregroundStyle(colors.secondary)
@@ -71,15 +73,45 @@ struct PrinterDeckEquipmentSheet: View {
                     }
                 }
 
-                Section(tr("Kamera")) {
-                    Toggle(isOn: Binding(get: { printer.camera == true }, set: { store.setCamera($0, for: printer.id) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tr("Kamera")).font(.subheadline.weight(.semibold))
-                            Text(tr("Zeigt hier das Live-Bild des Druckers.")).font(.footnote).foregroundStyle(colors.secondary)
+                if let rack = store.live?.rack, !rack.isEmpty {
+                    Section(tr("Magazin")) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(rack.sorted(by: { $0.id < $1.id })) { slot in
+                                    rackCard(slot)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
                     }
-                    .tint(colors.accent)
-                    .frame(minHeight: 44)
+                }
+
+                if !extraToolFans.isEmpty {
+                    Section(tr("Lüfter je Werkzeug")) {
+                        ForEach(extraToolFans) { fan in
+                            HStack {
+                                Text(tr("Werkzeug \(fan.id + 1)"))
+                                Spacer()
+                                Text("\(fan.percent) %")
+                                    .monospacedDigit()
+                                    .foregroundStyle(colors.secondary)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                    }
+                }
+
+                if PrinterHostConnector.supportsCamera(printer.host) {
+                    Section(tr("Kamera")) {
+                        Toggle(isOn: Binding(get: { printer.camera == true }, set: { store.setCamera($0, for: printer.id) })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(tr("Kamera")).font(.subheadline.weight(.semibold))
+                                Text(tr("Zeigt hier das Live-Bild des Druckers.")).font(.footnote).foregroundStyle(colors.secondary)
+                            }
+                        }
+                        .tint(colors.accent)
+                        .frame(minHeight: 44)
+                    }
                 }
 
                 Section {
@@ -114,6 +146,66 @@ struct PrinterDeckEquipmentSheet: View {
             .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private var extraToolFans: [PrinterFan] {
+        guard let live = store.live, live.tools.count >= 3 else { return [] }
+        let partFans = live.fans.filter { $0.kind == .part }.sorted(by: { $0.id < $1.id })
+        guard partFans.count > 1 else { return [] }
+        let activeID = live.tools.first(where: \.active)?.id ?? partFans.first?.id
+        return partFans.filter { $0.id != activeID }
+    }
+
+    private func rackCard(_ slot: PrinterRackNozzle) -> some View {
+        let empty = slot.diameter == nil && slot.material == nil && slot.flow == nil
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if let c = slot.color, c.alpha > 0 {
+                    SyncSwatch(color: SyncColor(red: c.red, green: c.green, blue: c.blue))
+                }
+                Text(tr("Platz \(slot.id + 1)"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(colors.secondary)
+            }
+            if empty {
+                Text(tr("Leer"))
+                    .font(.subheadline)
+                    .foregroundStyle(colors.secondary)
+            } else {
+                if let diameter = slot.diameter {
+                    Text(diameter.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(1...2))) + " mm")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colors.ink)
+                }
+                let mat = rackMaterial(slot.material)
+                let flow = rackFlow(slot.flow)
+                if let mat { Text(mat).font(.caption).foregroundStyle(colors.secondary).lineLimit(1) }
+                if let flow { Text(flow).font(.caption).foregroundStyle(colors.secondary).lineLimit(1) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minWidth: 96, alignment: .leading)
+        .background(colors.background, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func rackMaterial(_ material: BambuState.Nozzle.Material?) -> String? {
+        switch material {
+        case .stainlessSteel: tr("Edelstahl")
+        case .hardenedSteel: tr("Gehärteter Stahl")
+        case .tungstenCarbide: tr("Wolframkarbid")
+        case .other(let value): value
+        case nil: nil
+        }
+    }
+
+    private func rackFlow(_ flow: BambuState.Nozzle.Flow?) -> String? {
+        switch flow {
+        case .standard: "Standard"
+        case .high: tr("Hoher Durchfluss")
+        case .other(let value): value
+        case nil: nil
+        }
     }
 
     private func nozzleDescription(_ nozzle: PrinterReading.Nozzle) -> String {

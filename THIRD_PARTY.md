@@ -11,6 +11,10 @@ The libraries OrcaSlicer needs (Boost, CGAL, TBB, OpenSSL, curl and others) are 
 
 **Read for reference, no code included**
 
+PrinterKit's local printer protocols and filament readers were written in Swift using
+[OrcaSlicer, src/slic3r/Utils](https://github.com/OrcaSlicer/OrcaSlicer/tree/1ee0b730a1e6484e55a631dd567b41c986fc1d6a/src/slic3r/Utils)
+(AGPL-3.0, commit `1ee0b730a1e6484e55a631dd567b41c986fc1d6a`) as the behavioral reference.
+
 | Project | License | Looked up |
 |---|---|---|
 | [bambulab/BambuStudio](https://github.com/bambulab/BambuStudio) | AGPL-3.0 | protocol fields and controls |

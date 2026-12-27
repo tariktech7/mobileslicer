@@ -56,7 +56,7 @@ extension Workspace {
     }
 
     /// Returns the name under which the file is on the printer.
-    func sendSliced(name: String, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+    func sendSliced(name: String, start: Bool = false, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
         let direct = printsDirectly
         guard let engine, hasToolpaths else { throw PrinterConnectionError.invalidFile }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -66,7 +66,7 @@ extension Workspace {
         let plate = project?.currentPlate ?? 0
         try await engine.export(direct ? .gcode(plate: plate) : .sliced3MF(plate: plate), to: file)
         try Task.checkCancellation()
-        return try await printerSync.send(file, progress: progress)
+        return try await printerSync.send(file, start: start, progress: progress)
     }
 }
 
@@ -116,7 +116,7 @@ struct PrinterSendSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .background(colors.background)
             .safeAreaInset(edge: .bottom) { bottomBar }
-            .navigationTitle(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden")).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(model.printsDirectly ? (model.canStartPrint ? tr("Drucken") : tr("Hochladen")) : tr("An Drucker senden")).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if !sending { CloseButton { dismiss() } }
@@ -165,7 +165,10 @@ struct PrinterSendSheet: View {
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(colors.surface, in: RoundedRectangle(cornerRadius: 14))
-        if printerBusy {
+        if model.printsDirectly && !model.canStartPrint {
+            Label(tr("Die Datei wird nur hochgeladen. Den Druck startest du direkt am Drucker."),
+                  systemImage: "info.circle").font(.subheadline)
+        } else if printerBusy {
             Label(tr("Der Drucker arbeitet gerade. Warte am besten, bis er fertig ist. Du kannst die Datei auch jetzt schon hochladen."),
                   systemImage: "exclamationmark.triangle").font(.subheadline)
         }
@@ -210,7 +213,7 @@ struct PrinterSendSheet: View {
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(colors.surface, in: RoundedRectangle(cornerRadius: 14))
         if handyMissing {
-            Text(tr("Bambu Handy ließ sich von hier nicht öffnen. Öffne es bitte vom Home-Bildschirm."))
+            Text(tr("\(MakerApp.bambu.name) ließ sich von hier nicht öffnen. Öffne die App bitte vom Home-Bildschirm."))
                 .font(.footnote).foregroundStyle(colors.secondary)
         }
     }
@@ -219,17 +222,36 @@ struct PrinterSendSheet: View {
         Label(tr("Auf dem Drucker angekommen"), systemImage: "checkmark.circle.fill")
             .font(.title3.weight(.semibold)).foregroundStyle(colors.accent)
         Text(file).font(.subheadline).foregroundStyle(colors.secondary)
-        if printerBusy { Text(tr("Der Drucker arbeitet noch. Starte die Datei, sobald er fertig ist.")).font(.subheadline) }
+        if !model.canStartPrint || model.startsWithUpload {
+            Text(tr("Starte den Druck direkt am Drucker.")).font(.subheadline)
+        } else if printerBusy {
+            Text(tr("Der Drucker arbeitet noch. Starte die Datei, sobald er fertig ist.")).font(.subheadline)
+        }
     }
 
     @ViewBuilder private var directBar: some View {
         switch phase {
         case .ready, .failed:
-            VStack(spacing: 6) {
-                if !printerBusy { mainButton(tr("Drucken"), "printer.fill") { confirming = true } }
-                Button(tr("Nur hochladen")) { send(thenPrint: false) }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            if model.canStartPrint {
+                VStack(spacing: 6) {
+                    // UltiMaker has no storage for files, it prints what it receives.
+                    let stores = model.printerSync.selected?.host != .ultiMaker
+                    if !printerBusy || !stores {
+                        mainButton(tr("Drucken"), "printer.fill") { confirming = true }.disabled(printerBusy).opacity(printerBusy ? 0.5 : 1)
+                    }
+                    if stores {
+                        Button(tr("Nur hochladen")) { send(thenPrint: false) }.font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
+            } else {
+                mainButton(tr("Hochladen"), "arrow.up.doc.fill") { send(thenPrint: false) }
             }
-        case .done: mainButton(tr("Drucken"), "printer.fill") { confirming = true }.disabled(printerBusy).opacity(printerBusy ? 0.5 : 1)
+        case .done:
+            if model.canStartPrint && !model.startsWithUpload {
+                mainButton(tr("Drucken"), "printer.fill") { confirming = true }.disabled(printerBusy).opacity(printerBusy ? 0.5 : 1)
+            } else {
+                mainButton(tr("Fertig"), "checkmark") { dismiss() }
+            }
         case .started: mainButton(tr("Zum Drucker"), "printer") { model.area = .printer; dismiss() }
         case .sending:
             Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }.font(.headline).frame(maxWidth: .infinity, minHeight: 50)
@@ -246,7 +268,7 @@ struct PrinterSendSheet: View {
             case .sending:
                 Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-            case .done: mainButton(tr("Bambu Handy öffnen"), "arrow.up.forward.app", action: openHandy)
+            case .done: mainButton(tr("\(MakerApp.bambu.name) öffnen"), "arrow.up.forward.app", action: openHandy)
             case .starting, .started: EmptyView()
             }
             }
@@ -283,10 +305,12 @@ struct PrinterSendSheet: View {
         phase = .sending(0)
         task = Task {
             do {
-                let file = try await model.sendSliced(name: name) { fraction in
+                let together = thenPrint && model.startsWithUpload
+                let file = try await model.sendSliced(name: name, start: together) { fraction in
                     // Reports can arrive out of order.
                     if case .sending(let shown) = phase, fraction > shown { phase = .sending(fraction) }
                 }
+                if together { phase = .started; return }
                 try Task.checkCancellation()
                 phase = .done(file)
                 // Someone else may have started a print during the upload.
@@ -299,8 +323,7 @@ struct PrinterSendSheet: View {
 
     private func openHandy() {
         Task {
-            guard let url = URL(string: "bambu-handy://") else { return }
-            handyMissing = !(await UIApplication.shared.open(url))
+            handyMissing = !(await MakerApp.bambu.open())
         }
     }
 }

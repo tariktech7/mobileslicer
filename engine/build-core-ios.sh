@@ -57,23 +57,6 @@ cmake -S "$STAGE/core" -B "$B" -G Ninja \
   -DMS_BUILD_TESTS=ON \
   2>&1 | tee "$LOGS/core-ios-configure.log"
 
-# iOS-Patch nur auf die Build-Kopie von OrcaCloudServiceAgent.cpp anwenden (Upstream bleibt unberuehrt).
-# Erst nach dem Konfigurieren: CMake kopiert die Originaldatei bei jedem Lauf neu.
-python3 - <<PY
-from pathlib import Path
-p = Path("$B/upstream/slic3r/Utils/OrcaCloudServiceAgent.cpp")
-if not p.exists():
-    raise SystemExit(f"FEHLER: {p} fehlt")
-else:
-    t = p.read_text(encoding="utf-8")
-    if "TARGET_OS_IPHONE" not in t:
-        t = t.replace("#elif defined(__APPLE__)", "#elif defined(__APPLE__) && !TARGET_OS_IPHONE", 1)
-        if "#include <TargetConditionals.h>" not in t:
-            t = "#include <TargetConditionals.h>\n" + t
-        p.write_text(t, encoding="utf-8")
-        print("Applied TARGET_OS_IPHONE guard to staged OrcaCloudServiceAgent.cpp")
-PY
-
 echo ">>> Building liborcacore + core_smoke_test (iOS, JOBS=$JOBS) ..."
 cmake --build "$B" -j "$JOBS" -- -k 0 2>&1 | tee "$LOGS/core-ios-build.log"
 

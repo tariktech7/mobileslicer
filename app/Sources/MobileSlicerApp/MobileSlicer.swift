@@ -342,6 +342,18 @@ final class Workspace {
 
     /// A Bambu Lab printer takes files for Bambu Lab, the others get plain G-code and can print it right away.
     var printsDirectly: Bool { printerSync.selected?.host != nil }
+    var canStartPrint: Bool {
+        guard let host = printerSync.selected?.host else { return false }
+        return host.canStart(model: printerSync.selected?.model ?? profileModel)
+    }
+    /// These printers cannot start a file that was uploaded before.
+    var startsWithUpload: Bool { printerSync.selected?.host?.startsWithUpload ?? false }
+    var sendButtonTitle: String {
+        printsDirectly ? (canStartPrint ? tr("Drucken") : tr("Hochladen")) : tr("An Drucker senden")
+    }
+    var sendButtonIcon: String {
+        printsDirectly ? (canStartPrint ? "printer.fill" : "arrow.up.doc.fill") : "paperplane.fill"
+    }
     var canSend: Bool { usesBambuFiles || printsDirectly }
 
     func cancelSlice() async {
@@ -593,8 +605,11 @@ private struct WorkspaceView: View {
                         .disabled(model.engine == nil || !model.hasToolpaths)
                 }.buttonStyle(.bordered).fixedSize()
                 if model.canSend {
-                    Button { Task { await model.startSending() } } label: { Label(model.printsDirectly ? tr("Drucken") : tr("Senden"), systemImage: model.printsDirectly ? "printer.fill" : "paperplane.fill") }
-                        .prominentButton().fixedSize().accessibilityLabel(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden"))
+                    Button { Task { await model.startSending() } } label: {
+                        Label(model.printsDirectly ? (model.canStartPrint ? tr("Drucken") : tr("Hochladen")) : tr("Senden"),
+                              systemImage: model.sendButtonIcon)
+                    }
+                        .prominentButton().fixedSize().accessibilityLabel(model.sendButtonTitle)
                         .disabled(model.engine == nil || !model.hasToolpaths || model.checkingPrinter)
                 }
                 }
@@ -876,7 +891,7 @@ private struct WorkspaceView: View {
                     sideAction("Export") { Task { await model.exportSliced3MF() } }
                 }
                 if model.canSend {
-                    mainAction(model.printsDirectly ? tr("Drucken") : tr("An Drucker senden"), model.printsDirectly ? "printer.fill" : "paperplane.fill") { Task { await model.startSending() } }
+                    mainAction(model.sendButtonTitle, model.sendButtonIcon) { Task { await model.startSending() } }
                 } else {
                     mainAction(tr("G-Code exportieren"), "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
                 }

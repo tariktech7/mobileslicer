@@ -45,12 +45,19 @@ struct PrinterDeckStage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var cameraOn: Bool { printer.camera == true }
-    private var progress: Double { PrinterDeckFormat.progressFraction(percent: percent, status: status) }
+    private var cameraOn: Bool { printer.camera == true && PrinterHostConnector.supportsCamera(printer.host) }
+    private var reportsStatus: Bool { printer.host?.reportsStatus ?? true }
+    private var progress: Double { reportsStatus ? PrinterDeckFormat.progressFraction(percent: percent, status: status) : 0 }
     private var ringColor: Color { PrinterDeckFormat.ringColor(status: status, colors: colors) }
     private var trackColor: Color { colors.border.opacity(colors.scheme == .dark ? 0.9 : 0.8) }
     private var isDimmed: Bool { hasLightInfo && !lightOn }
     private var detailLine: String? {
+        if !reportsStatus {
+            guard store.link == .online, let host = printer.host else { return nil }
+            return host.canStart(model: printer.model)
+                ? tr("Du kannst von hier drucken.")
+                : tr("Du kannst von hier Dateien hochladen.")
+        }
         let parts = [
             PrinterDeckFormat.isPrinting(status) ? PrinterDeckFormat.finishText(live: store.live, reading: printer.reading) : nil,
             PrinterDeckFormat.isPrinting(status) ? PrinterDeckFormat.layerText(live: store.live) : nil
@@ -153,18 +160,20 @@ struct PrinterDeckStage: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center)
                 }
-                Button {
-                    store.setCamera(true, for: printer.id)
-                } label: {
-                    Label(tr("Kamera einschalten"), systemImage: "video")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .foregroundStyle(.white)
-                        .background(.white.opacity(0.16), in: Capsule())
+                if PrinterHostConnector.supportsCamera(printer.host) {
+                    Button {
+                        store.setCamera(true, for: printer.id)
+                    } label: {
+                        Label(tr("Kamera einschalten"), systemImage: "video")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .foregroundStyle(.white)
+                            .background(.white.opacity(0.16), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 2)
             }
             .padding(16)
         }
@@ -203,6 +212,13 @@ struct PrinterDeckStage: View {
     }
 
     private var primaryStatusText: String {
+        if !reportsStatus {
+            return switch store.link {
+            case .online: tr("Erreichbar")
+            case .connecting: tr("Verbindet …")
+            case .offline: tr("Offline")
+            }
+        }
         if printer.reading == nil && store.live == nil {
             return store.link == .connecting ? tr("Druckerstatus wird gelesen …") : tr("Noch kein Druckerstatus vorhanden.")
         }

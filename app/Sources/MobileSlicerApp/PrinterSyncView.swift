@@ -24,7 +24,7 @@ struct PrinterSyncView: View {
 
     @State private var panel: Panel?
     @State private var controlProblem: String?
-    @State private var handyMissing = false
+    @State private var makerAppFailed = false
     @State private var modelAsked: Set<UUID> = []
     @State private var selectedSpool: SyncSpool?
     @State private var editingKind: PrinterDeckMetric.Kind?
@@ -44,6 +44,21 @@ struct PrinterSyncView: View {
                         let status = PrinterDeckFormat.status(live: store.live, reading: printer.reading)
                         let percent = PrinterDeckFormat.progressPercent(live: store.live, reading: printer.reading, status: status)
                         let metrics = PrinterDeckMetric.build(printer: printer, live: store.live, pending: pending)
+                        let nozzleMetrics = metrics.filter { if case .nozzle = $0.kind { true } else { false } }
+                        let usesToolStrip = nozzleMetrics.count >= 3
+                        let otherMetrics: [PrinterDeckMetric] = {
+                            let nonNozzle = metrics.filter { if case .nozzle = $0.kind { false } else { true } }
+                            guard usesToolStrip else { return nonNozzle }
+                            let partFans = nonNozzle.filter { $0.fanKind == .part }
+                            guard partFans.count > 1 else { return nonNozzle }
+                            let activeToolID: Int? = nozzleMetrics.first(where: \.isActive).flatMap {
+                                if case .nozzle(let id) = $0.kind { id } else { nil }
+                            }
+                            let keepFanID = partFans.first(where: {
+                                if case .fan(let id) = $0.kind { id == activeToolID } else { false }
+                            })?.id ?? partFans.first?.id
+                            return nonNozzle.filter { $0.fanKind != .part || $0.id == keepFanID }
+                        }()
                         let pendingLight = pending.value(for: .light).map { $0 != 0 }
                         let hasLightInfo = (store.live?.light != nil) || (pendingLight != nil)
                         let lightOn = pendingLight ?? store.live?.light ?? false
@@ -57,14 +72,28 @@ struct PrinterSyncView: View {
                                 .frame(maxWidth: .infinity)
 
                                 VStack(alignment: .leading, spacing: 14) {
-                                    if !metrics.isEmpty {
+                                    if usesToolStrip {
+                                        PrinterDeckToolStrip(
+                                            tools: nozzleMetrics,
+                                            printing: PrinterDeckFormat.isPrinting(status),
+                                            colors: colors,
+                                            select: { editingKind = $0.kind },
+                                            turnAllOff: { turnAllNozzlesOff(nozzleMetrics) }
+                                        )
+                                        if !otherMetrics.isEmpty {
+                                            PrinterDeckMetricsGrid(metrics: otherMetrics, colors: colors) { metric in
+                                                editingKind = metric.kind
+                                            }
+                                        }
+                                    } else if !metrics.isEmpty {
                                         PrinterDeckMetricsGrid(metrics: metrics, colors: colors) { metric in
                                             editingKind = metric.kind
                                         }
                                     }
-                                    if printer.host == nil, let reading = printer.reading {
+                                    if let reading = printer.reading, !reading.units.isEmpty || !reading.external.isEmpty {
                                         PrinterDeckSpoolsSection(store: store, reading: reading, engine: engine,
-                                                                 colors: colors, openReview: openReview) { spool in
+                                                                 colors: colors, isBambu: printer.host == nil,
+                                                                 openReview: openReview) { spool in
                                             selectedSpool = spool
                                         }
                                     }
@@ -77,14 +106,28 @@ struct PrinterSyncView: View {
                         } else {
                             stage(printer, status: status, percent: percent, lightOn: lightOn, hasLightInfo: hasLightInfo)
                             dock(printer, status: status, pendingLight: pendingLight)
-                            if !metrics.isEmpty {
+                            if usesToolStrip {
+                                PrinterDeckToolStrip(
+                                    tools: nozzleMetrics,
+                                    printing: PrinterDeckFormat.isPrinting(status),
+                                    colors: colors,
+                                    select: { editingKind = $0.kind },
+                                    turnAllOff: { turnAllNozzlesOff(nozzleMetrics) }
+                                )
+                                if !otherMetrics.isEmpty {
+                                    PrinterDeckMetricsGrid(metrics: otherMetrics, colors: colors) { metric in
+                                        editingKind = metric.kind
+                                    }
+                                }
+                            } else if !metrics.isEmpty {
                                 PrinterDeckMetricsGrid(metrics: metrics, colors: colors) { metric in
                                     editingKind = metric.kind
                                 }
                             }
-                            if printer.host == nil, let reading = printer.reading {
+                            if let reading = printer.reading, !reading.units.isEmpty || !reading.external.isEmpty {
                                 PrinterDeckSpoolsSection(store: store, reading: reading, engine: engine,
-                                                         colors: colors, openReview: openReview) { spool in
+                                                         colors: colors, isBambu: printer.host == nil,
+                                                         openReview: openReview) { spool in
                                     selectedSpool = spool
                                 }
                             }
@@ -108,7 +151,7 @@ struct PrinterSyncView: View {
         .onChange(of: store.selectedID) { _, _ in
             pending.clearAll()
             controlProblem = nil
-            handyMissing = false
+            makerAppFailed = false
             editingKind = nil
             selectedSpool = nil
         }
@@ -120,7 +163,7 @@ struct PrinterSyncView: View {
             }
         }) { item in
             switch item {
-            case .add: PrinterAddSheet(store: store)
+            case .add: PrinterAddSheet(store: store, engine: engine)
             case .model:
                 if let engine {
                     PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel,
@@ -151,7 +194,9 @@ struct PrinterSyncView: View {
             }
         }
         .sheet(item: $selectedSpool) { spool in
-            PrinterDeckSpoolDetailSheet(spool: spool, catalog: store.catalog, colors: colors)
+            PrinterDeckSpoolDetailSheet(spool: spool, catalog: store.catalog, colors: colors,
+                                        isBambu: store.selected?.host == nil,
+                                        nozzleCount: store.selected?.reading?.nozzles.count ?? 2)
         }
         .sheet(isPresented: Binding(get: { editingKind != nil }, set: { if !$0 { editingKind = nil } })) {
             if let kind = editingKind, let printer = store.selected {
@@ -304,10 +349,11 @@ struct PrinterSyncView: View {
                 toggleLight: { on in applySetting(.light(on)) },
                 pauseOrResume: { action in control(action) },
                 stop: { control(.stop) },
-                openHandy: openHandy
+                makerApp: makerApp,
+                openMakerApp: openMakerApp
             )
-            if handyMissing {
-                Text(tr("Bambu Handy ließ sich von hier nicht öffnen. Öffne es bitte vom Home-Bildschirm."))
+            if makerAppFailed, let makerApp {
+                Text(tr("\(makerApp.name) ließ sich von hier nicht öffnen. Öffne die App bitte vom Home-Bildschirm."))
                     .font(.footnote)
                     .foregroundStyle(colors.secondary)
                     .multilineTextAlignment(.center)
@@ -349,6 +395,14 @@ struct PrinterSyncView: View {
         }
     }
 
+    private func turnAllNozzlesOff(_ tools: [PrinterDeckMetric]) {
+        for tool in tools where tool.control != nil && (tool.target ?? 0) > 0 {
+            if case .nozzle(let id) = tool.kind {
+                applySetting(.nozzle(0, id: id))
+            }
+        }
+    }
+
     private func applySetting(_ setting: PrinterSetting) {
         controlProblem = nil
         pending.set(setting)
@@ -370,10 +424,15 @@ struct PrinterSyncView: View {
         }
     }
 
-    private func openHandy() {
+    private var makerApp: MakerApp? {
+        guard let printer = store.selected else { return nil }
+        return printer.host == nil ? .bambu : MakerApp.app(forModel: printer.model)
+    }
+
+    private func openMakerApp() {
         Task {
-            guard let url = URL(string: "bambu-handy://") else { return }
-            handyMissing = !(await UIApplication.shared.open(url))
+            guard let makerApp else { return }
+            makerAppFailed = !(await makerApp.open())
         }
     }
 }

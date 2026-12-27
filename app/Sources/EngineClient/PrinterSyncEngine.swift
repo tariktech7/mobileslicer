@@ -24,6 +24,36 @@ public struct SyncEngineProject: Sendable {
     public let nozzleDiameters: [Int: Double]
     public let bed: Int?
     public let bedOverride: String?
+    public let singleExtruderMultiMaterial: Bool
+    public let toolCount: Int
+    /// 0-based filament slots actually referenced by objects or volumes on the project.
+    public let usedFilamentSlots: Set<Int>
+
+    public var excessFilaments: [Int] {
+        guard !singleExtruderMultiMaterial, toolCount > 1, filaments.count > toolCount else { return [] }
+        return Array(toolCount..<filaments.count)
+    }
+
+    public var excessUsedFilaments: [Int] {
+        excessFilaments.filter { usedFilamentSlots.contains($0) }
+    }
+
+    public init(project: Project, printer: Preset, sourceFilaments: [Presets.Filament],
+                filaments: [SyncProjectFilament], nozzleDiameters: [Int: Double],
+                bed: Int?, bedOverride: String?,
+                singleExtruderMultiMaterial: Bool = true, toolCount: Int = 1,
+                usedFilamentSlots: Set<Int> = []) {
+        self.project = project
+        self.printer = printer
+        self.sourceFilaments = sourceFilaments
+        self.filaments = filaments
+        self.nozzleDiameters = nozzleDiameters
+        self.bed = bed
+        self.bedOverride = bedOverride
+        self.singleExtruderMultiMaterial = singleExtruderMultiMaterial
+        self.toolCount = toolCount
+        self.usedFilamentSlots = usedFilamentSlots
+    }
 }
 
 public struct SyncProfileCatalog: Sendable {
@@ -114,6 +144,18 @@ extension EngineClient {
         } else {
             diameters = [:]
         }
+        let singleExtruderMultiMaterial: Bool
+        if case .scalar(let raw)? = config.values["single_extruder_multi_material"] ?? nil {
+            singleExtruderMultiMaterial = raw == "1" || raw.lowercased() == "true"
+        } else {
+            singleExtruderMultiMaterial = true
+        }
+        let toolCount = max(1, presets.extruders)
+        var usedSlots: Set<Int> = []
+        for obj in project.objects {
+            if obj.extruder > 0 { usedSlots.insert(obj.extruder - 1) }
+            for vol in obj.volumes where vol.extruder > 0 { usedSlots.insert(vol.extruder - 1) }
+        }
         let plate: PlateConfig = try await call("plate.get", ["plate": .integer(project.currentPlate)])
         let rawBed = plate.config["curr_bed_type"]
         let bedType = if let rawBed, rawBed != "Default", !rawBed.isEmpty {
@@ -131,17 +173,20 @@ extension EngineClient {
         let filaments = presets.filaments.enumerated().map { index, filament in
             let nozzle = PrinterSync.resolveFilamentNozzleID(
                 slot: index,
-                extruderCount: presets.extruders,
+                extruderCount: toolCount,
                 sliced: sliced,
                 filamentMapMode: mapMode,
                 filamentMap: filamentMap,
-                physicalExtruderMap: physicalExtruderMap
+                physicalExtruderMap: physicalExtruderMap,
+                singleExtruderMultiMaterial: singleExtruderMultiMaterial
             )
             return SyncProjectFilament(slot: index, profileName: filament.name, material: filament.type,
                                        color: SyncColor(hex: filament.color), nozzleID: nozzle, mixed: filament.mixed == true)
         }
         return SyncEngineProject(project: project, printer: presets.printer, sourceFilaments: presets.filaments,
-                                 filaments: filaments, nozzleDiameters: diameters, bed: bedType, bedOverride: rawBed)
+                                 filaments: filaments, nozzleDiameters: diameters, bed: bedType, bedOverride: rawBed,
+                                 singleExtruderMultiMaterial: singleExtruderMultiMaterial, toolCount: toolCount,
+                                 usedFilamentSlots: usedSlots)
     }
 
     @discardableResult

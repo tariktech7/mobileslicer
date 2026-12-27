@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.14",
+          "buildVersion": "14",
+          "date": "2026-12-27",
+          "localizedDescription": "Print directly on many more printers, following OrcaSlicer's connections: PrusaLink, Duet, Creality, Elegoo, Flashforge, Repetier-Server, UltiMaker, MKS, ESP3D and AstroBox, besides Klipper and OctoPrint. You always confirm before a print starts.\nThe app searches your Wi-Fi for Bambu Lab, Klipper, OctoPrint and PrusaLink printers. For Bambu Lab it reads the serial number itself, you only enter the access code.\nTool changers and nozzle racks: the Printer tab shows every tool, and with Klipper and OctoPrint you can heat each one.\nA button opens the app of your printer's maker, if there is one. The filament button is now called Sync.\nAll of this has only been tested against simulated printers. Please stay next to your printer when you try it.",
+          "size": 101145611,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.14/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.13",
           "buildVersion": "13",
           "date": "2026-12-27",

@@ -119,6 +119,8 @@ public struct BambuState: Equatable, Sendable {
     /// Two-nozzle printers: spool holder of each nozzle by nozzle ID.
     public private(set) var externalSpools: [Int: Tray] = [:]
     public private(set) var nozzles: [Int: Nozzle] = [:]
+    /// Nozzles sitting in the magazine (IDs >= 0x10 on H2C), keyed by slot index (0...5).
+    public private(set) var rack: [Int: PrinterRackNozzle] = [:]
     public private(set) var activeNozzleID: Int?
     /// Raw plate code. nil while the printer has not recognised a plate.
     public private(set) var plateCode: String?
@@ -239,10 +241,29 @@ public struct BambuState: Equatable, Sendable {
         }
 
         if let device = report.device {
+            // The list names every nozzle in the rack. `exist` only covers the tool head.
+            if let info = device.nozzle?.info {
+                let listed = Set(info.compactMap(\.id))
+                rack = rack.filter { listed.contains($0.key + 0x10) }
+            }
             for patch in device.nozzle?.info ?? [] {
-                // Higher IDs belong to a nozzle rack, not to the tool head.
-                guard let id = patch.id, id == 0 || id == 1 else { continue }
-                Self.apply(patch, to: &nozzles[id, default: Nozzle(id: id)])
+                guard let id = patch.id else { continue }
+                if id == 0 || id == 1 {
+                    Self.apply(patch, to: &nozzles[id, default: Nozzle(id: id)])
+                } else if (0x10..<0x20).contains(id) {
+                    let slot = id - 0x10
+                    let parsed = Self.parseNozzleType(patch.type)
+                    var item = rack[slot] ?? PrinterRackNozzle(id: slot)
+                    if let diameter = patch.diameter { item.diameter = diameter > 0 ? diameter : nil }
+                    if patch.type != nil {
+                        item.flow = parsed.flow
+                        item.material = parsed.material
+                    }
+                    if let hex = patch.color, let color = FilamentColor(hex: hex) {
+                        item.color = color
+                    }
+                    rack[slot] = item
+                }
             }
             for patch in device.extruder?.info ?? [] {
                 guard let id = patch.id, id == 0 || id == 1 else { continue }
@@ -289,27 +310,30 @@ public struct BambuState: Equatable, Sendable {
         return .ams(unit >= 128 ? unit : unit * 4 + slot)
     }
 
-    private static func apply(_ patch: NozzlePatch, to nozzle: inout Nozzle) {
-        if let diameter = patch.diameter { nozzle.diameter = diameter > 0 ? diameter : nil }
-        guard let type = patch.type else { return }
+    private static func parseNozzleType(_ type: String?) -> (flow: Nozzle.Flow?, material: Nozzle.Material?) {
         // "HS01": H, one letter for the flow, two digits for the material.
-        guard type.count >= 4, type.first == "H" else {
-            nozzle.flow = nil
-            nozzle.material = nil
-            return
-        }
+        guard let type, type.count >= 4, type.first == "H" else { return (nil, nil) }
         let code = Array(type)
-        nozzle.flow = switch code[1] {
+        let flow: Nozzle.Flow = switch code[1] {
         case "S", "A", "X": .standard
         case "H", "E": .high
         default: .other(String(code[1]))
         }
-        nozzle.material = switch String(code[2...3]) {
+        let material: Nozzle.Material = switch String(code[2...3]) {
         case "00": .stainlessSteel
         case "01": .hardenedSteel
         case "05": .tungstenCarbide
         default: .other(String(code[2...3]))
         }
+        return (flow, material)
+    }
+
+    private static func apply(_ patch: NozzlePatch, to nozzle: inout Nozzle) {
+        if let diameter = patch.diameter { nozzle.diameter = diameter > 0 ? diameter : nil }
+        guard let type = patch.type else { return }
+        let parsed = parseNozzleType(type)
+        nozzle.flow = parsed.flow
+        nozzle.material = parsed.material
     }
 
     private static func apply(_ patch: TrayPatch, to tray: inout Tray) {
@@ -469,7 +493,7 @@ private struct PrintPatch: Decodable {
         guard let device else { return false }
         if device.nozzle?.exist != nil || device.extruder?.state != nil { return true }
         if device.chamber?.info?.temp != nil || device.plate?.code != nil { return true }
-        if device.nozzle?.info?.contains(where: { $0.id == 0 || $0.id == 1 }) == true { return true }
+        if device.nozzle?.info?.contains(where: { ($0.id ?? -1) == 0 || ($0.id ?? -1) == 1 || (0x10..<0x20).contains($0.id ?? -1) }) == true { return true }
         return device.extruder?.info?.contains {
             ($0.id == 0 || $0.id == 1) && ($0.temp != nil || $0.snow != nil)
         } == true
@@ -600,14 +624,16 @@ private struct NozzlePatch: Decodable {
     let id: Int?
     let diameter: Double?
     let type: String?
+    let color: String?
 
-    private enum Key: String, CodingKey { case id, diameter, type }
+    private enum Key: String, CodingKey { case id, diameter, type, color = "color_m" }
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
         id = fields.integer(.id)
         diameter = fields.decimal(.diameter)
         type = fields.value(.type)
+        color = fields.value(.color)
     }
 }
 

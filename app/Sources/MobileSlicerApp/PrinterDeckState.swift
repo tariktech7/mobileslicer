@@ -29,6 +29,9 @@ struct PrinterDeckMetric: Identifiable, Equatable {
     let isChoiceOnly: Bool
     let control: PrinterControl?
     let subtitleOverride: String?
+    var isActive: Bool = false
+    var spoolColor: SyncColor? = nil
+    var fanKind: PrinterFan.Kind? = nil
 
     var id: Kind { kind }
     /// Printers refuse a speed near zero, so the dial stops above it.
@@ -113,26 +116,66 @@ struct PrinterDeckMetric: Identifiable, Equatable {
     /// Builds the visible tiles from the live snapshot (when connected) or the last saved reading.
     @MainActor
     static func build(printer: SyncPrinter, live: PrinterSnapshot?, pending: PrinterDeckPending) -> [PrinterDeckMetric] {
+        if let host = printer.host, !host.reportsStatus { return [] }
         let reading = printer.reading
         let controls = live?.controls ?? []
+        let isBambu = printer.host == nil
         var items: [PrinterDeckMetric] = []
 
+        let liveTools = live?.tools.sorted(by: { $0.id < $1.id }) ?? []
         let liveNozzles = live?.bambu?.nozzles.values.sorted(by: { $0.id < $1.id }) ?? []
         let savedNozzles = reading?.nozzles ?? []
         let nozzleMax = max(100, live?.nozzleMaximum ?? 300)
         let canControlNozzle = controls.contains(.nozzle)
+        let nozzlePresets: [Preset] = [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 220), .init(label: "PETG", value: 250), .init(label: "ABS", value: 260)]
 
-        if !liveNozzles.isEmpty {
-            for nozzle in liveNozzles {
-                let title: String = if liveNozzles.count == 2 {
-                    nozzle.id == 1 ? tr("Links") : nozzle.id == 0 ? tr("Rechts") : tr("Düse \(nozzle.id)")
-                } else if liveNozzles.count > 1 {
-                    tr("Düse \(nozzle.id)")
-                } else {
+        let slotColor: (Int) -> SyncColor? = { toolID in
+            guard let slot = live?.slots.first(where: { $0.index == toolID && $0.loaded != false }),
+                  let c = slot.color, c.alpha > 0 else { return nil }
+            return SyncColor(red: c.red, green: c.green, blue: c.blue)
+        }
+
+        if !liveTools.isEmpty {
+            let count = liveTools.count
+            for tool in liveTools {
+                let title: String = if count == 1, tool.name == nil {
                     tr("Düse")
+                } else if isBambu && count == 2 {
+                    tool.id == 1 ? tr("Links") : tool.id == 0 ? tr("Rechts") : syncNozzleTitle(tool.id, isBambu: isBambu, count: count, name: tool.name)
+                } else {
+                    syncNozzleTitle(tool.id, isBambu: isBambu, count: count, name: tool.name)
                 }
-                let rawTarget = nozzle.temperature.target ?? (liveNozzles.count == 1 ? live?.nozzle.target : nil)
-                let current = nozzle.temperature.current ?? (liveNozzles.count == 1 ? live?.nozzle.current : nil)
+                let rawTarget = tool.temperature.target ?? (count == 1 ? live?.nozzle.target : nil)
+                let current = tool.temperature.current ?? (count == 1 ? live?.nozzle.current : nil)
+                let displayTarget = canControlNozzle ? pending.value(for: .nozzle(id: tool.id)).map(Double.init) ?? rawTarget : rawTarget
+                items.append(PrinterDeckMetric(
+                    kind: .nozzle(id: tool.id),
+                    title: title,
+                    unit: "°",
+                    current: current,
+                    target: displayTarget,
+                    maximum: nozzleMax,
+                    step: 5,
+                    presets: nozzlePresets,
+                    isChoiceOnly: false,
+                    control: canControlNozzle ? .nozzle : nil,
+                    subtitleOverride: nil,
+                    isActive: tool.active,
+                    spoolColor: slotColor(tool.id)
+                ))
+            }
+        } else if !liveNozzles.isEmpty {
+            let count = liveNozzles.count
+            for nozzle in liveNozzles {
+                let title: String = if count == 1 {
+                    tr("Düse")
+                } else if isBambu && count == 2 {
+                    nozzle.id == 1 ? tr("Links") : nozzle.id == 0 ? tr("Rechts") : syncNozzleTitle(nozzle.id, isBambu: isBambu, count: count)
+                } else {
+                    syncNozzleTitle(nozzle.id, isBambu: isBambu, count: count)
+                }
+                let rawTarget = nozzle.temperature.target ?? (count == 1 ? live?.nozzle.target : nil)
+                let current = nozzle.temperature.current ?? (count == 1 ? live?.nozzle.current : nil)
                 let displayTarget = canControlNozzle ? pending.value(for: .nozzle(id: nozzle.id)).map(Double.init) ?? rawTarget : rawTarget
                 items.append(PrinterDeckMetric(
                     kind: .nozzle(id: nozzle.id),
@@ -142,23 +185,27 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     target: displayTarget,
                     maximum: nozzleMax,
                     step: 5,
-                    presets: [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 220), .init(label: "PETG", value: 250), .init(label: "ABS", value: 260)],
+                    presets: nozzlePresets,
                     isChoiceOnly: false,
                     control: canControlNozzle ? .nozzle : nil,
-                    subtitleOverride: nil
+                    subtitleOverride: nil,
+                    isActive: live?.bambu?.activeNozzleID == nozzle.id,
+                    spoolColor: slotColor(nozzle.id)
                 ))
             }
         } else if !savedNozzles.isEmpty {
+            let count = savedNozzles.count
             for nozzle in savedNozzles {
-                let title: String = if savedNozzles.count == 2 {
-                    nozzle.id == 1 ? tr("Links") : nozzle.id == 0 ? tr("Rechts") : tr("Düse \(nozzle.id)")
-                } else if savedNozzles.count > 1 {
-                    tr("Düse \(nozzle.id)")
-                } else {
+                let customName = nozzle.name
+                let title: String = if count == 1, customName == nil {
                     tr("Düse")
+                } else if isBambu && count == 2 {
+                    nozzle.id == 1 ? tr("Links") : nozzle.id == 0 ? tr("Rechts") : syncNozzleTitle(nozzle.id, isBambu: isBambu, count: count)
+                } else {
+                    syncNozzleTitle(nozzle.id, isBambu: isBambu, count: count, name: customName)
                 }
-                let rawTarget = (live != nil && savedNozzles.count == 1) ? live?.nozzle.target : nozzle.target
-                let current = (live != nil && savedNozzles.count == 1) ? (live?.nozzle.current ?? nozzle.current) : nozzle.current
+                let rawTarget = (live != nil && count == 1) ? live?.nozzle.target : nozzle.target
+                let current = (live != nil && count == 1) ? (live?.nozzle.current ?? nozzle.current) : nozzle.current
                 let displayTarget = canControlNozzle ? pending.value(for: .nozzle(id: nozzle.id)).map(Double.init) ?? rawTarget : rawTarget
                 items.append(PrinterDeckMetric(
                     kind: .nozzle(id: nozzle.id),
@@ -168,7 +215,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     target: displayTarget,
                     maximum: nozzleMax,
                     step: 5,
-                    presets: [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 220), .init(label: "PETG", value: 250), .init(label: "ABS", value: 260)],
+                    presets: nozzlePresets,
                     isChoiceOnly: false,
                     control: canControlNozzle ? .nozzle : nil,
                     subtitleOverride: nil
@@ -184,7 +231,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                 target: target,
                 maximum: nozzleMax,
                 step: 5,
-                presets: [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 220), .init(label: "PETG", value: 250), .init(label: "ABS", value: 260)],
+                presets: nozzlePresets,
                 isChoiceOnly: false,
                 control: canControlNozzle ? .nozzle : nil,
                 subtitleOverride: nil
@@ -237,9 +284,10 @@ struct PrinterDeckMetric: Identifiable, Equatable {
             let canControl = controls.contains(.fan)
             for fan in fans {
                 let displayed = canControl ? (pending.value(for: .fan(id: fan.id)) ?? fan.percent) : fan.percent
+                let fTitle = fanTitle(for: fan.kind)
                 items.append(PrinterDeckMetric(
                     kind: .fan(id: fan.id),
-                    title: fanTitle(for: fan.kind),
+                    title: fTitle,
                     unit: "%",
                     current: Double(displayed),
                     target: nil,
@@ -248,7 +296,8 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     presets: [.init(label: tr("Aus"), value: 0), .init(label: "50 %", value: 50), .init(label: "100 %", value: 100)],
                     isChoiceOnly: false,
                     control: canControl ? .fan : nil,
-                    subtitleOverride: tr("Lüfter")
+                    subtitleOverride: tr("Lüfter"),
+                    fanKind: fan.kind
                 ))
             }
         }
@@ -369,7 +418,9 @@ final class PrinterDeckPending {
             case .light:
                 live.light.map { ($0 ? 1 : 0) == entry.value } ?? false
             case .nozzle(let id):
-                if let nozzle = live.bambu?.nozzles[id] {
+                if let tool = live.tools.first(where: { $0.id == id }) {
+                    tool.temperature.target.map { Int($0.rounded()) == entry.value } ?? false
+                } else if let nozzle = live.bambu?.nozzles[id] {
                     nozzle.temperature.target.map { Int($0.rounded()) == entry.value } ?? false
                 } else if id == 0 {
                     live.nozzle.target.map { Int($0.rounded()) == entry.value } ?? false

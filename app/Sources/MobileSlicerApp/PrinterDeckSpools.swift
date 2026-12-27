@@ -9,6 +9,7 @@ struct PrinterDeckSpoolsSection: View {
     let reading: PrinterReading
     let engine: EngineClient?
     let colors: Palette
+    var isBambu: Bool = true
     let openReview: @MainActor () -> Void
     let selectSpool: (SyncSpool) -> Void
 
@@ -20,7 +21,7 @@ struct PrinterDeckSpoolsSection: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(tr("Filamente")).font(.headline)
                     Spacer()
-                    Button(tr("Übernehmen"), action: openReview)
+                    Button(tr("Synchronisieren"), action: openReview)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(colors.accent)
                         .frame(minHeight: 32)
@@ -33,14 +34,20 @@ struct PrinterDeckSpoolsSection: View {
 
                 ForEach(reading.units) { unit in
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("AMS \(unit.id)").font(.subheadline.weight(.semibold))
-                            if let nozzle = unit.nozzle {
-                                Text("· \(syncNozzleTitle(nozzle))").font(.footnote).foregroundStyle(colors.secondary)
+                        if isBambu || reading.units.count > 1 || unit.humidity != nil {
+                            HStack {
+                                Text(isBambu ? "AMS \(unit.id)" : tr("Einheit \(unit.id + 1)"))
+                                    .font(.subheadline.weight(.semibold))
+                                if let nozzle = unit.nozzle {
+                                    Text("· \(syncNozzleTitle(nozzle, isBambu: isBambu, count: reading.nozzles.count))")
+                                        .font(.footnote).foregroundStyle(colors.secondary)
+                                }
+                                Spacer()
+                                if isBambu || unit.humidity != nil {
+                                    Text(unit.humidity.map { tr("\($0) % Feuchte") } ?? tr("Feuchte unbekannt"))
+                                        .font(.footnote).foregroundStyle(colors.secondary)
+                                }
                             }
-                            Spacer()
-                            Text(unit.humidity.map { tr("\($0) % Feuchte") } ?? tr("Feuchte unbekannt"))
-                                .font(.footnote).foregroundStyle(colors.secondary)
                         }
                         spoolRow(unit.spools)
                     }
@@ -114,7 +121,8 @@ struct PrinterDeckSpoolsSection: View {
     private func shortRemaining(_ spool: SyncSpool) -> String {
         guard spool.occupancy != .empty else { return "–" }
         if let grams = spool.grams { return "\(grams) g" }
-        return spool.percent.map { "\($0) %" } ?? tr("unbekannt")
+        if let percent = spool.percent { return "\(percent) %" }
+        return isBambu ? tr("unbekannt") : ""
     }
 
     private func spoolAccessibility(_ spool: SyncSpool) -> String {
@@ -130,6 +138,8 @@ struct PrinterDeckSpoolDetailSheet: View {
     let spool: SyncSpool
     let catalog: SyncProfileCatalog?
     let colors: Palette
+    var isBambu: Bool = true
+    var nozzleCount: Int = 2
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -158,7 +168,7 @@ struct PrinterDeckSpoolDetailSheet: View {
                     detailRow(tr("Profil"), value: profileText)
                     detailRow(tr("Restmenge"), value: remainingText)
                     if let nozzle = spool.nozzleID {
-                        detailRow(tr("Düse"), value: syncNozzleTitle(nozzle))
+                        detailRow(tr("Düse"), value: syncNozzleTitle(nozzle, isBambu: isBambu, count: nozzleCount))
                     }
                     if spool.occupancy != .empty, let hex = spool.color?.hex {
                         detailRow(tr("Farbe"), value: hex)

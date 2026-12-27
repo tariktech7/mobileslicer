@@ -178,6 +178,18 @@ endif()
 # Generierte Einbindung aus unveraenderter mobile/core/CMakeLists.txt
 include("${CMAKE_CURRENT_BINARY_DIR}/mobile_core_gen.cmake")
 
+if(APPLE)
+  # iOS kennt gethostuuid nicht. Nur die Kopie im Bauordner wird angepasst. Das muss hier stehen: CMake legt sie bei
+  # jedem Lauf neu an, auch wenn Ninja es waehrend des Bauens noch einmal startet.
+  set(MS_AGENT "${CMAKE_CURRENT_BINARY_DIR}/upstream/slic3r/Utils/OrcaCloudServiceAgent.cpp")
+  file(READ "${MS_AGENT}" MS_AGENT_TEXT)
+  string(REPLACE "#elif defined(__APPLE__)" "#elif defined(__APPLE__) && !TARGET_OS_IPHONE" MS_AGENT_IOS "${MS_AGENT_TEXT}")
+  if(MS_AGENT_IOS STREQUAL MS_AGENT_TEXT)
+    message(FATAL_ERROR "Stelle fuer iOS in OrcaCloudServiceAgent.cpp nicht gefunden")
+  endif()
+  file(WRITE "${MS_AGENT}" "#include <TargetConditionals.h>\n${MS_AGENT_IOS}")
+endif()
+
 add_library(orcacore STATIC ${MS_ORCACORE_SOURCES})
 add_dependencies(orcacore orcacore_extracted orcacore_git_hash)
 

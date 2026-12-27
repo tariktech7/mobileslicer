@@ -106,6 +106,18 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
                 available = try MoonrakerObjects(names)
             }
             let data = try await send(request("printer/objects/query", query: available.query))
+            if !available.hasSnapmaker, available.nextFilamentRead <= Date() {
+                available.nextFilamentRead = Date().addingTimeInterval(30)
+                if available.hasQidi {
+                    if let file = try? await send(request("server/files/config/officiall_filas_list.cfg")) {
+                        available.dictionary = HostFilaments.QidiDictionary(String(decoding: file, as: UTF8.self))
+                    }
+                } else {
+                    let namespace = [URLQueryItem(name: "namespace", value: "lane_data")]
+                    let lanes = try? await send(request("server/database/item", query: namespace))
+                    available.lanes = lanes.flatMap { try? Self.object($0) }.map(HostFilaments.lanes) ?? []
+                }
+            }
             let json = try Self.object(data)
             guard let status = (json["result"] as? [String: Any])?["status"] as? [String: Any], !status.isEmpty else {
                 throw PrinterConnectionError.invalidResponse
@@ -133,16 +145,30 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
 
             do {
                 let printer = try Self.object(await send(request("api/printer")))
-                let temperatures = printer["temperature"] as? [String: Any]
-                snapshot.nozzle = Self.temperature(temperatures?["tool0"], current: "actual")
-                snapshot.bed = Self.temperature(temperatures?["bed"], current: "actual")
-                snapshot.chamber = Self.temperature(temperatures?["chamber"], current: "actual")
+                let temperatures = printer["temperature"] as? [String: Any] ?? [:]
+                let toolEntries = temperatures.keys.compactMap { key -> (Int, [String: Any])? in
+                    guard key.hasPrefix("tool"), key.count > 4 else { return nil }
+                    let suffix = key.dropFirst(4)
+                    guard suffix.utf8.allSatisfy({ (48...57).contains($0) }),
+                          let id = Int(suffix), id >= 0, id < 64,
+                          let dict = temperatures[key] as? [String: Any] else { return nil }
+                    return (id, dict)
+                }.sorted { $0.0 < $1.0 }
+                // OctoPrint does not say which tool is selected.
+                let tools = toolEntries.map { id, dict in
+                    let temp = Self.temperature(dict, current: "actual")
+                    return PrinterTool(id: id, name: nil, temperature: temp, diameter: nil, active: toolEntries.count == 1)
+                }
+                snapshot.tools = tools
+                snapshot.nozzle = tools.first?.temperature ?? Self.temperature(temperatures["tool0"], current: "actual")
+                snapshot.bed = Self.temperature(temperatures["bed"], current: "actual")
+                snapshot.chamber = Self.temperature(temperatures["chamber"], current: "actual")
                 let state = printer["state"] as? [String: Any]
                 let flags = state?["flags"] as? [String: Any]
                 if flags?["operational"] as? Bool != false {
                     snapshot.controls = [.job, .speed]
-                    if temperatures?["tool0"] is [String: Any] { snapshot.controls.insert(.nozzle) }
-                    if temperatures?["bed"] is [String: Any] { snapshot.controls.insert(.bed) }
+                    if !tools.isEmpty { snapshot.controls.insert(.nozzle) }
+                    if temperatures["bed"] is [String: Any] { snapshot.controls.insert(.bed) }
                 }
             } catch PrinterConnectionError.httpStatus(409) {
                 // OctoPrint is reachable while the printer attached to it is offline.
@@ -163,14 +189,16 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
             case .octoPrint:
                 let post: URLRequest
                 switch setting {
-                case .nozzle(let value, id: 0):
+                case .nozzle(let value, let id):
+                    guard id >= 0, id < 64 else { throw PrinterConnectionError.commandRejected }
+                    let toolKey = "tool\(id)"
                     post = try request("api/printer/tool", method: "POST",
-                                       body: ["command": "target", "targets": ["tool0": value]])
+                                       body: ["command": "target", "targets": [toolKey: value]])
                 case .bed(let value):
                     post = try request("api/printer/bed", method: "POST", body: ["command": "target", "target": value])
                 case .speed(let value):
                     post = try request("api/printer/printhead", method: "POST", body: ["command": "feedrate", "factor": value])
-                case .nozzle, .chamber, .fan, .light:
+                case .chamber, .fan, .light:
                     throw PrinterConnectionError.commandRejected
                 }
                 _ = try await send(post)
@@ -440,17 +468,18 @@ public struct HTTPPrinterCamera: Sendable {
     }
 }
 
-private struct MultipartFile {
+struct MultipartFile {
     let url: URL
     let headerBytes: Int64
     let fileBytes: Int64
 
-    init(source: URL, name: String, boundary: String, fields: [(String, String)]) throws {
+    init(source: URL, name: String, boundary: String, fields: [(String, String)], field: String = "file",
+         offset: Int64 = 0, limit: Int64? = nil) throws {
         let body = FileManager.default.temporaryDirectory.appendingPathComponent("PrinterKit-" + UUID().uuidString)
         let prefix = fields.map { key, value in
             "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n"
         }.joined()
-        let part = "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\n"
+        let part = "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(field)\"; filename=\"\(name)\"\r\n"
         let header = Data((prefix + part + "Content-Type: application/octet-stream\r\n\r\n").utf8)
 
         do {
@@ -466,13 +495,16 @@ private struct MultipartFile {
             let output = try FileHandle(forWritingTo: body)
             defer { try? output.close() }
             try output.write(contentsOf: header)
+            if offset > 0 { try input.seek(toOffset: UInt64(offset)) }
             var copied: Int64 = 0
-            while let bytes = try input.read(upToCount: 65_536), !bytes.isEmpty {
+            while copied < (limit ?? Int64.max) {
                 try Task.checkCancellation()
+                let count = Int(min(65_536, (limit ?? Int64.max) - copied))
+                guard let bytes = try input.read(upToCount: count), !bytes.isEmpty else { break }
                 try output.write(contentsOf: bytes)
                 copied += Int64(bytes.count)
             }
-            guard copied > 0 else { throw PrinterConnectionError.invalidFile }
+            guard copied > 0, limit == nil || limit == copied else { throw PrinterConnectionError.invalidFile }
             try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
             url = body
             headerBytes = Int64(header.count)
@@ -632,11 +664,15 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
         guard status.controls.contains(setting.control) else { throw PrinterConnectionError.commandRejected }
         let valid: Bool
         switch setting {
-        case .nozzle(let value, let id): valid = id == 0 && value >= 0 && Double(value) <= (status.nozzleMaximum ?? 300)
+        case .nozzle(let value, let id):
+            let knownTool = status.tools.contains(where: { $0.id == id }) || (status.tools.isEmpty && id == 0)
+            let limit = objects?.nozzleMaximum(forTool: id) ?? status.nozzleMaximum ?? 300
+            valid = knownTool && value >= 0 && Double(value) <= limit
         case .bed(let value): valid = value >= 0 && Double(value) <= (status.bedMaximum ?? 120)
         case .chamber: valid = false
         case .speed(let value): valid = (10...300).contains(value)
-        case .fan(let value, let id): valid = id == 0 && (0...100).contains(value)
+        case .fan(let value, let id):
+            valid = (0...100).contains(value) && status.fans.contains(where: { $0.id == id })
         case .light: valid = true
         }
         guard valid else { throw PrinterConnectionError.commandRejected }

@@ -114,8 +114,8 @@ final class PrinterSyncStore {
         guard let printer = selected else { throw PrinterConnectionError.cameraMissing }
         let credentials = try PrinterKeychain.load(printer.id)
         if let host = printer.host {
-            let camera = try await Self.http(host, printer.address, key: credentials.code).camera()
-            return (camera.frames(), camera.orientation)
+            return try await PrinterHostConnector.camera(host, address: printer.address,
+                                                         user: credentials.user ?? "", key: credentials.code)
         }
         guard let pin = printer.fingerprint.flatMap(PrinterFingerprint.init(sha256:)) else {
             throw PrinterConnectionError.certificateUntrusted
@@ -123,11 +123,6 @@ final class PrinterSyncStore {
         let camera = BambuCamera(host: printer.address, accessCode: credentials.code, kind: BambuCamera.kind(model: printer.model),
                                  trust: PrinterCertificateTrust(savedFingerprint: pin) { _ in false })
         return (camera.frames(), PrinterCameraOrientation())
-    }
-
-    private static func http(_ host: SyncPrinter.Host, _ address: String, key: String) throws -> HTTPPrinterConnection {
-        guard let url = URL(string: address) else { throw PrinterSyncIssue.webAddress }
-        return try HTTPPrinterConnection(kind: host == .moonraker ? .moonraker : .octoPrint, baseURL: url, apiKey: key.isEmpty ? nil : key)
     }
 
     func setBed(_ bed: SyncBedTypes.Choice, for id: UUID) {
@@ -158,11 +153,12 @@ final class PrinterSyncStore {
         }
     }
 
-    func add(_ host: SyncPrinter.Host, name: String, address: String, key: String) async throws {
+    func add(_ host: PrinterHostKind, name: String, address: String, user: String = "", key: String, model: String? = nil) async throws {
         guard !testing else { throw PrinterConnectionError.busy }
-        let url = try PrinterSyncIssue.webAddress(address, host: host)
+        let url = try PrinterHostConnector.address(address, kind: host)
+        let user = user.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        let probe = try Self.http(host, url.absoluteString, key: key)
+        let probe = try PrinterHostConnector.connection(host, address: url.absoluteString, user: user, key: key, model: model)
         testing = true
         connectionError = nil
         defer {
@@ -174,10 +170,14 @@ final class PrinterSyncStore {
         try Task.checkCancellation()
         let existing = printers.first { $0.address == url.absoluteString }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var record = existing ?? SyncPrinter(id: UUID(), address: url.absoluteString, name: url.host() ?? "Klipper")
+        var record = existing ?? SyncPrinter(id: UUID(), address: url.absoluteString, name: url.host() ?? host.title)
         record.host = host
+        if let model {
+            record.model = model
+            record.modelLabel = model
+        }
         if !trimmed.isEmpty { record.name = trimmed }
-        try PrinterKeychain.save(PrinterCredentials(serial: "", code: key), id: record.id)
+        try PrinterKeychain.save(PrinterCredentials(serial: "", code: key, user: user.isEmpty ? nil : user), id: record.id)
         if let index = printers.firstIndex(where: { $0.id == record.id }) { printers[index] = record }
         else { printers.append(record) }
         selectedID = record.id
@@ -185,7 +185,7 @@ final class PrinterSyncStore {
         save()
     }
 
-    func add(name: String, address: String, serial: String, code: String) async throws {
+    func add(name: String, address: String, serial: String, code: String, model: String? = nil) async throws {
         try Task.checkCancellation()
         guard !testing else { throw PrinterConnectionError.busy }
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,9 +220,11 @@ final class PrinterSyncStore {
             record.name = trimmed.isEmpty ? record.name : trimmed
             record.fingerprint = fingerprint
             record.reading = snapshot
-            if record.model == nil, let model = BambuModel.name(serial: credentials.serial) {
-                record.model = model
-                record.modelLabel = model
+            if record.model == nil {
+                if let detected = BambuModel.name(serial: credentials.serial) ?? model {
+                    record.model = detected
+                    record.modelLabel = detected
+                }
             }
             if let index = printers.firstIndex(where: { $0.id == id }) { printers[index] = record }
             else { printers.append(record) }
@@ -374,14 +376,18 @@ final class PrinterSyncStore {
     }
 
     /// These connections ask for the status themselves every two seconds and come back on their own.
-    private func startMonitor(_ record: SyncPrinter, host: SyncPrinter.Host) {
+    private func startMonitor(_ record: SyncPrinter, host: PrinterHostKind) {
         let id = generation
         monitor = Task { [weak self] in
             while !Task.isCancelled {
                 guard self?.generation == id else { return }
-                var session: HTTPPrinterConnection?
+                var session: (any PrinterConnection)?
                 do {
-                    let printer = try Self.http(host, record.address, key: try PrinterKeychain.load(record.id).code)
+                    let credentials = try PrinterKeychain.load(record.id)
+                    let printer = try PrinterHostConnector.connection(host, address: record.address,
+                                                                      user: credentials.user ?? "",
+                                                                      key: credentials.code,
+                                                                      model: record.model)
                     session = printer
                     try await printer.connect()
                     guard !Task.isCancelled, self?.generation == id else { throw CancellationError() }
@@ -440,8 +446,9 @@ final class PrinterSyncStore {
         }
     }
 
-    /// Puts a file on the printer's storage and returns the name it got there. Starts nothing.
-    func send(_ file: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+    /// Puts a file on the printer's storage and returns the name it got there. Some printers only start a print together with
+    /// the upload. `start` asks for that and needs the user's confirmation, otherwise nothing starts.
+    func send(_ file: URL, start: Bool = false, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
         guard !sending, !testing else { throw PrinterConnectionError.busy }
         sending = true
         UIApplication.shared.isIdleTimerDisabled = true
@@ -458,11 +465,11 @@ final class PrinterSyncStore {
         #if MS_SCREENS
         return try await Screens.send(file, progress: progress)
         #else
-        return try await upload(file, progress: progress)
+        return try await upload(file, start: start, progress: progress)
         #endif
     }
 
-    private func upload(_ file: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+    private func upload(_ file: URL, start: Bool, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
         if link != .online {
             if link == .offline { synchronize() }
             let deadline = ContinuousClock.now + .seconds(20)
@@ -472,17 +479,19 @@ final class PrinterSyncStore {
             }
         }
         guard link == .online, let connection else { throw PrinterConnectionError.unreachable }
-        let receipt = try await connection.upload(file: file) { state in
+        let report: PrinterUploadHandler = { state in
             let fraction = state.totalBytes > 0 ? Double(state.bytesSent) / Double(state.totalBytes) : 0
             Task { @MainActor in progress(fraction) }
         }
+        if start { return try await connection.upload(file: file, start: true, progress: report).path }
+        let receipt = try await connection.upload(file: file, progress: report)
         lastUpload = receipt
         return receipt.path
     }
 
     /// Starts the file sent last. Only after the user confirmed it.
     func startPrint() async throws {
-        guard selected?.host != nil, let connection else { throw PrinterConnectionError.unreachable }
+        guard let host = selected?.host, host.canStart(model: selected?.model), let connection else { throw PrinterConnectionError.unreachable }
         guard let upload = lastUpload else { throw PrinterConnectionError.uploadNotConfirmed }
         lastUpload = nil
         try await connection.start(PrinterJob(upload: upload))

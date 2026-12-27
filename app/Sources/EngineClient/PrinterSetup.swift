@@ -9,6 +9,15 @@ public struct PrinterModelInfo: Decodable, Equatable, Identifiable, Sendable {
     public var maker: String { vendor == "BBL" ? "Bambu Lab" : vendor }
     public var installed: Bool { !nozzleSelected.isEmpty }
     public var nozzles: [Double] { nozzleDiameter.split(separator: ";").compactMap { Double($0) } }
+
+    /// Raw value of the connection OrcaSlicer's profiles name for each model, nil where they name none.
+    /// The table comes from resources/profiles of the OrcaSlicer version in this app.
+    public var host: String? { Self.hosts[model] }
+    private static let hosts: [String: String] = {
+        guard let url = Bundle.module.url(forResource: "PrinterHosts", withExtension: "json"), let data = try? Data(contentsOf: url),
+              let table = try? JSONDecoder().decode([String: [String]].self, from: data) else { return [:] }
+        return Dictionary(table.flatMap { kind, models in models.map { ($0, kind) } }) { first, _ in first }
+    }()
 }
 
 public enum BambuModel {

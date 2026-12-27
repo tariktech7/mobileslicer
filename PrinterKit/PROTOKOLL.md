@@ -1,6 +1,42 @@
 # PrinterKit-Protokoll
 
-Swift 6, iOS 17 und Linux, mit Foundation. Das Paket enthält den Protokollkern und die LAN-Clients für Bambu, Moonraker und OctoPrint. Der Aufrufer liefert Zugangsdaten, entscheidet über die erste Bambu-Zertifikatsannahme und verwaltet gespeicherte Fingerabdrücke.
+Swift 6, iOS 17 und Linux, mit Foundation. Das Paket enthält den Protokollkern und die LAN-Clients für Bambu und die lokalen Druckziele aus OrcaSlicer. Der Aufrufer liefert Zugangsdaten, entscheidet über die erste Bambu-Zertifikatsannahme und verwaltet gespeicherte Fingerabdrücke.
+
+## Lokale Druckziele
+
+Die Spalte „Quelle“ bezieht sich bei C++ auf [OrcaSlicer, src/slic3r/Utils, 1ee0b73](https://github.com/OrcaSlicer/OrcaSlicer/tree/1ee0b730a1e6484e55a631dd567b41c986fc1d6a/src/slic3r/Utils). Die Angaben zum Gerätestand gelten für Auftrag 24. Für die neuen Verbindungen liegen simulierte Gegenstellen vor.
+
+| Art | kann | Quelle | ungetestet am Gerät |
+|---|---|---|---|
+| Moonraker | Status, Bedienung, Upload, separater Start, Fächer | Moonraker.cpp, MoonrakerPrinterAgent.cpp, QidiPrinterAgent.cpp, SnapmakerPrinterAgent.cpp | ja |
+| OctoPrint | Status, Bedienung, Upload, separater Start | OctoPrint.cpp, [Dateien](https://docs.octoprint.org/en/master/api/files.html) | ja |
+| PrusaLink | API-Key oder Digest mit Benutzer, Speicherwahl, Upload, Start, Status, Temperaturen, Fortschritt, Pause, Fortsetzen und Stopp | OctoPrint.cpp, [PrusaLink OpenAPI](https://github.com/prusa3d/Prusa-Link-Web/blob/master/spec/openapi.yaml) | ja |
+| Duet | RepRapFirmware und DSF, Upload, Start, Status, Temperaturen, Fortschritt, Pause, Fortsetzen und Stopp | Duet.cpp, [HTTP](https://github.com/Duet3D/RepRapFirmware/wiki/HTTP-requests), [Objektmodell](https://github.com/Duet3D/RepRapFirmware/wiki/Object-Model-Documentation), [ältere Antworten](https://github.com/Duet3D/RepRapFirmware/wiki/JSON-responses), [DSF](https://github.com/Duet3D/DuetSoftwareFramework/wiki/REST-API) | ja |
+| Creality | Upload, separater Start über WebSocket, CFS-Fächer | CrealityPrint.cpp, CrealityPrintAgent.cpp | ja |
+| Elegoo | Centauri mit Upload und SDCP-Start, Centauri 2 nur Upload, andere über OctoPrint-Protokoll | ElegooLink.cpp, OctoPrint.cpp | ja |
+| Flashforge | TCP mit separatem Start oder lokale HTTP-API mit optionalem Sofortstart | Flashforge.cpp und .hpp, TCPConsole.cpp | ja |
+| Repetier-Server | Modell ablegen oder Druckauftrag mit Sofortstart, Status, Temperaturen, gemeldeter Fortschritt, Pause, Fortsetzen und Stopp | Repetier.cpp, [API](https://www.repetier-server.com/manuals/programming/API/index.html), [Serverbefehle](https://www.repetier-server.com/manuals/1.4/index.html) | ja |
+| MKS WiFi | HTTP-Upload, Test und Start über TCP | MKS.cpp, TCPConsole.cpp | ja |
+| ESP3D | Upload mit 8.3-Dateinamen, separater Start | ESP3D.cpp | ja |
+| AstroBox | Datei ablegen oder mit Sofortstart hochladen | AstroBox.cpp | ja |
+| UltiMaker | Digest mit freigegebenem Benutzer, Griffin-Datei als direkter Druckauftrag für 3 und S5 | UltiMaker.cpp | ja |
+| FlashAir | Upload aktiv prüfen, Schreibschutz, FAT-Zeit, Zielverzeichnis und Datei, kein Start | FlashAir.cpp | ja |
+
+### Aufruf und Bestätigungen
+
+- `PrinterHosts.connection(_:address:user:key:model:)` verwendet nur die eingegebene Adresse. Ohne Schema gilt HTTP, bei Moonraker standardmäßig Port 7125 und bei Repetier 3344. Ein explizites Schema lässt den Standardport des Schemas stehen. HTTP und WS übertragen Daten im Klartext. HTTPS verwendet die Systemprüfung. Die Clients folgen keinen Weiterleitungen.
+- `upload(file:progress:)` und `upload(file:start:false:progress:)` starten nie. Für getrennten Start gilt die letzte bestätigte Datei der aktuellen Verbindung. Ein Startversuch verbraucht die Bestätigung. Nach einem Verbindungsabbruch beim Start zuerst am Gerät nachsehen.
+- Bei `startsWithUpload` darf die Oberfläche nach ausdrücklichem Druckwunsch `upload(file:start:true:progress:)` aufrufen. AstroBox setzt dann `print`, Repetier wählt `printer/job` mit `autostart`, Flashforge HTTP setzt `printNow`. UltiMaker hat nur `api/v1/print_job` und lehnt reines Ablegen ab. Die Griffin-Anpassung erfolgt in einer temporären Kopie. Zugangsdaten müssen bereits am Drucker freigegeben sein.
+- Ohne bestätigte Telemetrie bleibt nur der Verbindungszustand. Ein erfolgreicher Upload oder ein angenommener Startbefehl erzeugt keinen erfundenen Druckstatus. Bei Creality bestätigt der Transport nur den Versand. Bei Duet bestätigt `rr_gcode` die Annahme durch den Puffer.
+- PrusaLink verwendet bei `upload-by-put` PUT ohne `Print-After-Upload`, andernfalls das ältere Multipart-Format. Status und Start benötigen die v1-API. Jobbefehle verwenden die numerische Job-ID. Duet nutzt `rr_model`, ersatzweise `rr_status?type=3`, oder `machine/status` bei DSF. Die Befehle sind [M32](https://docs.duet3d.com/User_manual/Reference/Gcodes/M32), [M25](https://docs.duet3d.com/User_manual/Reference/Gcodes/M25), [M24](https://docs.duet3d.com/User_manual/Reference/Gcodes/M24) und [M0](https://docs.duet3d.com/User_manual/Reference/Gcodes/M0).
+- Repetier akzeptiert bei mehreren Druckern nur einen eindeutigen Treffer von `model` auf den Slug. Die Abfragen nutzen `printer/list` und `stateList`. Nur ein tatsächlich gemeldeter Wert `done` wird als Prozentwert übernommen. Pause läuft über `send` mit `@pause`, die weiteren Befehle sind `continueJob` und `stopJob`. Der Modell-Upload garantiert laut API keine eindeutige ID für einen späteren Start. Der Client wählt daher keine Datei anhand eines Namens aus.
+
+### Gerätevarianten und Filamente
+
+- MKS nutzt Klartext-TCP auf 8080, Flashforge ohne Zugangsdaten auf 8899. Für die Flashforge-HTTP-API auf 8898 sind Seriennummer im Feld `user` und Prüfcode in `key` gemeinsam erforderlich. Es gibt keine Broadcast-Suche. Für den seriellen Klipper-Befehl M640 dient die Modellangabe „Klipper“ oder „5M“ als Hinweis, sonst M650. Orca hat dafür ein separates Firmwarefeld. Der echte TCP-Transport benötigt Apples Network-Framework.
+- Centauri sendet 1-MiB-Teile mit Dateiprüfsumme und wartet beim Start auf SDCP-Befehl 128 mit Ack 0 auf Port 3030. Centauri 2 braucht einen eingegebenen Token. Es ist kein Standardschlüssel eingebaut. Die PUT-Teile enthalten Bytebereich, Dateiname und MD5. Die Prüfsumme kommt auf Apple-Plattformen aus CryptoKit, bei Linux aus `/usr/bin/md5sum`.
+- Creality verwendet den vom Gerät gemeldeten Modellcode für die Wahl zwischen `/usr/data` und `/mnt/UDISK`. Port 9999 dient zum Lesen von `boxsInfo.materialBoxs` und zum Start mit `opGcodeFile`. Der Start verwendet den externen Spulenhalter. Automatische Farbzuordnung ist nicht Teil dieser Schnittstelle.
+- Moonraker liest das Wörterbuch `lane_data` und ersatzweise Happy Hare aus `mmu`. Bei Qidi kommen die Typen und Farben aus `officiall_filas_list.cfg` und den gespeicherten Indizes, die Belegung aus `runout_button` (0 bedeutet belegt). Snapmaker liefert `print_task_config` mit Typ, Untertyp, RGBA und Belegung. Fehlende Material-, Farb- oder Belegungsdaten bleiben `nil`. Die statischen Tabellen werden höchstens alle 30 Sekunden neu gelesen.
 
 ## MQTT
 
@@ -88,6 +124,9 @@ API-Schlüssel gehen in den Header `X-Api-Key`. URLSession nutzt die normale Ser
 
 ### Druckersuche und App-Einbindung
 
+- **Suche in der App (`PrinterFinder`)** kommt ohne Multicast-Recht aus. Sie fragt Bonjour (`_moonraker._tcp`, `_octoprint._tcp`, `_prusalink._tcp`) und nacheinander die höchstens 254 Nachbaradressen im eigenen privaten WLAN: Port 8883 und 80 bei allen, 7125 und 5000 nur bei Geräten, die geantwortet haben. Es gibt nur Leseabfragen ohne Zugangsdaten.
+- **Bambu-Seriennummer:** steht als Common Name im TLS-Zertifikat des Druckers (Port 8883, Aussteller „BBL …“). Die App liest das Zertifikat und trennt, bevor die Verbindung steht. Passt die Form nicht (15 Großbuchstaben und Ziffern), fragt sie den Nutzer. Quelle: [bambu-rs](https://docs.rs/crate/bambu-rs/0.1.0/source/src/tls.rs). Nicht an einem Gerät geprüft.
+- **Erkennung:** Moonraker über `klippy_state` in `/server/info`, PrusaLink über den Bereich `Printer API` der Anmeldung ([Firmware](https://github.com/prusa3d/Prusa-Firmware-Buddy/blob/master/lib/WUI/nhttp/status_page.h)), OctoPrint über `/api/version` oder den Titel der Anmeldeseite. Andere Hersteller trägt der Nutzer von Hand ein.
 - Bonjour nutzt `_moonraker._tcp` und `_octoprint._tcp`. Die App benennt ihren lokalen Netzwerkzugriff mit `NSLocalNetworkUsageDescription` und listet die Bonjour-Dienste in `NSBonjourServices`. Für HTTP zu lokalen Hosts gilt die ATS-Konfiguration der App. [Moonraker Zeroconf](https://moonraker.readthedocs.io/en/stable/configuration/#zeroconf), [OctoPrint Discovery](https://docs.octoprint.org/en/main/bundledplugins/discovery.html), [Apple, lokales Netzwerk und ATS](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking).
 - Bambu-SSDP lauscht bei ausdrücklicher Aktivierung auf UDP 2021 (Broadcast) und 1990 (Multicast). iOS verlangt auf Geräten dafür das Entitlement `com.apple.developer.networking.multicast`. Die manuelle Verbindung per IP bleibt davon unabhängig. [Bambu Fleet Hub Technical White Paper](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/Fleet%20Hub%20Technical%20White%20Paper%20EN%20v1.0.pdf), [Apple, Multicast und Broadcast](https://developer.apple.com/news/?id=0oi77447).
 
@@ -108,3 +147,18 @@ API-Schlüssel gehen in den Header `X-Api-Key`. URLSession nutzt die normale Ser
 - **Aktives Fach:** Beim Druck von der rechten externen Spule meldete der H2D `tray_now` 0, was fälschlich AMS 0 Fach 0 bedeutet hätte. Richtig ist `device.extruder`: `state` Bits 4 bis 7 nennen die aktive Düse, `info[].snow` das Fach (oberes Byte AMS, unteres Byte Fach, `FF` = keins, AMS 254/255 = externe Spule).
 - `device.extruder.info[].temp` und `device.ctc.info.temp`: untere 16 Bit Ist, obere 16 Bit Soll.
 - `device.plate.cur_id` blieb auch während des Drucks (Schicht 7 von 72) `00000`. `xcam.buildplate_marker_detector` war dabei `false`, die Plattenerkennung am Drucker also aus. Ob der Wert mit eingeschalteter Erkennung kommt, ist offen.
+
+## Viele Werkzeuge und Düsenmagazin (Auftrag 28 / Teil A von Auftrag 26)
+
+`PrinterSnapshot.tools` wird für alle unterstützten Protokolle auch bei genau einer Düse gefüllt und ist nach `id` aufsteigend sortiert. `PrinterSnapshot.nozzle` bleibt die Temperatur des aktiven Werkzeugs. `PrinterTool.name` ist nur gesetzt, wenn der Drucker einen eigenen Namen nennt; generische Klipper-Namen wie `T0`, `T1` ergeben `nil`.
+
+| Protokoll | Umsetzung | Quelle |
+| --- | --- | --- |
+| Klipper / Moonraker | Heizer aus `printer/objects/list` (`extruder`, `extruder1`, …), Höchstwerte und Düsendurchmesser je Heizer aus `configfile.settings`, aktives Werkzeug aus `toolhead.extruder`. Bei `toolchanger` / `tool <Name>` gelten `tool_number`, `tool_numbers`, `extruder`, `heater`, `fan`, `active`, `name`. Mehrere Werkzeuge mit demselben Heizer zeigen dieselbe Temperatur. Bauteil-Lüfter je Werkzeug (`fan_generic`) erhalten `PrinterFan.id == tool.id` (Art `.part`); ein zusätzlicher `fan` erhält eine freie Kennung ohne Dubletten. Alle in G-Code eingesetzten Namen werden streng auf `[A-Za-z0-9_]` geprüft, Zahlen begrenzt. | [Klipper-Statusfelder](https://www.klipper3d.org/Status_Reference.html), [viesturz/klipper-toolchanger](https://github.com/viesturz/klipper-toolchanger) |
+| OctoPrint | Alle `tool0` … `toolN` aus `api/printer` (`temperature`); `set(.nozzle(value, id:))` sendet `targets: {"toolN": value}` an `POST /api/printer/tool`. | [OctoPrint Printer API](https://docs.octoprint.org/en/main/api/printer.html) |
+| PrusaLink | Meldet laut Firmware nur die aktive Düse (auch beim XL). `tools` enthält daher genau dieses eine Werkzeug (`id: 0`); keine zusätzlichen Werkzeuge erfunden. | [Prusa-Firmware-Buddy `basic_gets.cpp`](https://github.com/prusa3d/Prusa-Firmware-Buddy/blob/master/lib/WUI/link_content/basic_gets.cpp) |
+| Duet | Werkzeuge und Heizer aus `model.tools` / `heat.heaters` (bzw. `temps.heads` im Altformat). Aktives Werkzeug aus `state.currentTool`. Keine Heizbefehle in `controls`. | [Duet Object Model](https://github.com/Duet3D/RepRapFirmware/wiki/Object-Model-Documentation) |
+| Repetier | Alle Extruder aus `stateList` in `tools`, aktives Werkzeug aus `activeExtruder`. | [Repetier API](https://www.repetier-server.com/manuals/programming/API/index.html) |
+| Bambu Lab | `tools` aus `nozzles` (bzw. flacher Düsentemperatur). `rack` (H2C, Plätze 0…5) aus `device.nozzle.info[]` mit Kennung `0x10`…`0x1F` (ohne Steuerbefehle an das Magazin). Die Liste nennt immer alle Magazinplätze, fehlende werden entfernt. `exist` meint nur die Düsen im Kopf. Filamentfarbe: `color_m`. | OrcaSlicer `src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp`, [BambuStudio `DevNozzleSystem.cpp`](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevNozzleSystem.cpp) |
+
+Alle neuen Fälle sind durch simulierte Tests in `PrinterKit/Tests/PrinterKitTests/MultiToolTests.swift` abgedeckt (vier Werkzeuge inkl. geteiltem Heizer, aktiver Düse, Lüfter-IDs und G-Code-Sanitizing; OctoPrint mit fünf Werkzeugen; H2C-Magazin mit 6 Plätzen und Entfernen per Bitmaske; Einzeldüse). Die Prüfung an echten Mehrdüsen-Geräten (Snapmaker U1, StealthChanger, Prusa XL, H2C) steht aus.

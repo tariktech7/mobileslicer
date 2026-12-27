@@ -37,9 +37,11 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 - **Settings:** the profiles and settings of OrcaSlicer, grouped like on the desktop. The ones you change most are under Favorites. Save your own process profiles.
 - **Preview:** toolpaths by line type, speed or filament, layer by layer.
 - **Printers:** profiles for more than 450 models from about 70 makers. Bambu Lab printers get a `.gcode.3mf`, all others plain G-code.
-- **Klipper and OctoPrint:** send the print from the app and start it right away, after you confirm. The Printer tab also controls temperatures, speed, pause and cancel, plus fan and light with Klipper. Klipper needs Moonraker. Not tested on a real printer yet.
+- **Printing from the app:** Klipper (Moonraker), OctoPrint, PrusaLink, Duet, Creality, Elegoo, Flashforge, Repetier-Server, UltiMaker, MKS, ESP3D and AstroBox. You confirm, the app sends the file and starts the print. FlashAir cards and the Elegoo Centauri Carbon 2 only take the file. The connections follow OrcaSlicer's and are only tested against simulated printers so far.
+- **Printer tab:** temperatures, fans, light, speed, pause and cancel, as far as your printer offers them. Tool changers get a bar with every tool. The app can search your Wi-Fi for Bambu Lab, Klipper, OctoPrint and PrusaLink printers, and opens the maker's own app if there is one.
+- **Filament sync:** take over the loaded filaments from Bambu Lab, Klipper multi-material systems, Creality, Elegoo and Flashforge.
 - **Bambu Lab on your home network:** read the filaments in the AMS and the installed nozzles, and send the print file to the printer's storage. This works without LAN-only mode. Only tested with an H2D so far.
-- **Bambu Lab controls:** you can switch the light. If your printer runs in LAN-only mode with developer mode on, temperatures, fans, speed, pause and cancel appear by themselves. Bambu's firmware refuses them otherwise. Not tested on a real printer yet.
+- **Bambu Lab controls:** you can switch the light (works on an H2D). If your printer runs in LAN-only mode with developer mode on, temperatures, fans, speed, pause and cancel appear by themselves. Bambu's firmware refuses them otherwise. Those are not tested on a real printer yet.
 - **Camera:** off by default. Switch it on in the Printer tab to watch the print. Bambu Lab printers have to allow it first (LAN Only Liveview in the printer's settings). Works on an H2D, other printers are untested.
 - **Calibration:** temperature, flow, pressure advance, retraction and more.
 - **Languages:** English and German.
@@ -51,7 +53,6 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 
 - **Starting a print on a Bambu Lab printer** does not work from the app. It copies the file to the printer, you start it in Bambu Handy under Files or on the printer's screen.
 - **Other printers than the H2D:** slicing is checked automatically for a few models, but nobody has reported a real print yet. If you try one, please [tell us](https://github.com/tariktech7/mobileslicer/issues/new/choose).
-- **Printers without Klipper or OctoPrint**, for example with PrusaLink, need the exported G-code.
 - **STEP files** cannot be opened yet.
 - **iOS 17** is untested. The app probably needs iOS 18 or newer.
 

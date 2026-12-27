@@ -69,5 +69,25 @@
             let moves = text.components(separatedBy: "\nG1 ").count
             step("      \(name): \(other.printer.name) | \(other.print.name) | \(other.filaments.map(\.name)) | \(moves) Bewegungen")
             guard moves > 500 else { fail("\(name): kein G-Code") }
+            // Tool changers: two parts with the first and the last tool must bring both tools into the G-code.
+            if other.extruders >= 3 {
+                // Objects are addressed by their place in the list.
+                _ = try await engine.select([.init(object: 0)])
+                let doubled = try await engine.duplicateSelection()
+                guard doubled.objects.count == 2 else { fail("Verdoppeln: \(doubled.objects.count)") }
+                _ = try await engine.assignFilament(other.extruders, to: .init(object: 1))
+                _ = try await engine.arrange(plate: 0)
+                tracker.reset()
+                _ = try await engine.slice(plate: 0)
+                guard tracker.doneSem.wait(timeout: .now() + 60) == .success, tracker.errors.isEmpty else { fail("\(name) mit zwei Werkzeugen: \(tracker.errors)") }
+                try await engine.export(.gcode(plate: 0), to: file)
+                let lines = Set(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { $0.split(separator: " ").first.map(String.init) ?? "" })
+                try FileManager.default.removeItem(at: file)
+                let tools = lines.filter { $0.range(of: "^T[0-9]+$", options: .regularExpression) != nil }.sorted()
+                step("      \(name): \(other.extruders) Werkzeuge, im G-Code \(tools)")
+                guard tools.contains("T0"), tools.contains("T\(other.extruders - 1)") else { fail("\(name): Werkzeuge fehlen") }
+                _ = try await engine.select([.init(object: 1)])
+                _ = try await engine.deleteSelection()
+            }
             timed("Einrichten, slicen, exportieren", since: t)
         }

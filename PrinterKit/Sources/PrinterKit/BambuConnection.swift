@@ -530,6 +530,34 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
                 return overflow ? nil : seconds
             }
             statesFeed.snapshot.nozzle = .init(current: bambu.nozzle.current, target: bambu.nozzle.target)
+            if !bambu.nozzles.isEmpty {
+                let sortedNozzles = bambu.nozzles.values.sorted { $0.id < $1.id }
+                let activeID = bambu.activeNozzleID ?? (sortedNozzles.contains(where: { $0.id == 0 }) ? 0 : sortedNozzles.first?.id)
+                statesFeed.snapshot.tools = sortedNozzles.map { nozzle in
+                    PrinterTool(
+                        id: nozzle.id,
+                        name: nil,
+                        temperature: .init(current: nozzle.temperature.current, target: nozzle.temperature.target),
+                        diameter: nozzle.diameter,
+                        active: nozzle.id == activeID
+                    )
+                }
+                if let activeID, let activeTemp = bambu.nozzles[activeID]?.temperature,
+                   activeTemp.current != nil || activeTemp.target != nil {
+                    statesFeed.snapshot.nozzle = .init(current: activeTemp.current, target: activeTemp.target)
+                }
+            } else if bambu.nozzle.current != nil || bambu.nozzle.target != nil {
+                statesFeed.snapshot.tools = [PrinterTool(
+                    id: 0,
+                    name: nil,
+                    temperature: .init(current: bambu.nozzle.current, target: bambu.nozzle.target),
+                    diameter: nil,
+                    active: true
+                )]
+            } else {
+                statesFeed.snapshot.tools = []
+            }
+            statesFeed.snapshot.rack = bambu.rack.values.sorted { $0.id < $1.id }
             statesFeed.snapshot.bed = .init(current: bambu.bed.current, target: bambu.bed.target)
             statesFeed.snapshot.chamber = .init(current: bambu.chamber.current, target: bambu.chamber.target)
             bambu.controls.fill(&statesFeed.snapshot)

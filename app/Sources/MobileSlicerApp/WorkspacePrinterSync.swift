@@ -83,15 +83,17 @@ extension Workspace {
     }
 
     func needsPrinterReview(_ purpose: PrinterSyncReview.Purpose) async -> Bool {
-        // Klipper and OctoPrint report nothing that could be compared with the project.
-        guard let engine, let target = printerSync.selected, target.host == nil else { return false }
+        // Non-Bambu printers without spools only trigger preflight when used filaments exceed tool count.
+        guard let engine, let target = printerSync.selected else { return false }
+        if target.host != nil && purpose == .filaments && (target.reading?.spools.isEmpty ?? true) { return false }
         guard !checkingPrinter, printerReview == nil, !writingPrinterSettings else { return true }
         checkingPrinter = true
         let document = syncDocumentID
         defer { checkingPrinter = false }
         do {
             let context = try await engine.syncProject()
-            await printerSync.refreshCatalog(engine)
+            if target.host != nil && purpose != .filaments && context.excessUsedFilaments.isEmpty { return false }
+            if target.host == nil || purpose == .filaments { await printerSync.refreshCatalog(engine) }
             guard document == syncDocumentID, let record = printerSync.selected, record.id == target.id else {
                 throw SyncApplyError.projectChanged
             }

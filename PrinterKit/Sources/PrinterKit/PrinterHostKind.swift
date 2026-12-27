@@ -1,3 +1,5 @@
+import Foundation
+
 /// The ways OrcaSlicer reaches a printer in the home network. The raw values are saved on the phone, never rename them.
 /// Services that need an account on a server (PrusaConnect, SimplyPrint, 3DPrinterOS, Obico) are left out on purpose.
 public enum PrinterHostKind: String, CaseIterable, Codable, Sendable {
@@ -32,10 +34,14 @@ public enum PrinterHostKind: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    /// PrusaLink takes a key alone or a user name with a password.
+    public func key(model: String?) -> Need {
+        self == .elegooLink && Self.isCentauri2(model) ? .required : key
+    }
+
+    /// Flashforge's local HTTP API takes a serial number here and a check code as key.
     public var user: Need {
         switch self {
-        case .prusaLink: .optional
+        case .prusaLink, .flashforge: .optional
         case .ultiMaker: .required
         default: .none
         }
@@ -44,7 +50,7 @@ public enum PrinterHostKind: String, CaseIterable, Codable, Sendable {
     /// The printer tells what it is doing. Otherwise the app only knows whether it answers.
     public var reportsStatus: Bool {
         switch self {
-        case .moonraker, .octoPrint, .prusaLink, .duet: true
+        case .moonraker, .octoPrint, .prusaLink, .duet, .repetier: true
         default: false
         }
     }
@@ -53,9 +59,34 @@ public enum PrinterHostKind: String, CaseIterable, Codable, Sendable {
     public func canStart(model: String?) -> Bool {
         switch self {
         case .flashAir: false
-        case .elegooLink: model?.contains("Centauri Carbon 2") != true
+        case .elegooLink: !Self.isCentauri2(model)
         default: true
         }
+    }
+
+    static func isCentauri2(_ model: String?) -> Bool {
+        let name = model?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return name.contains("centauri carbon 2") || (name.hasPrefix("elegoo centauri") && name.hasSuffix("2"))
+    }
+
+    /// For these hosts the UI requests upload and start in one explicit operation.
+    /// Serial Flashforge also allows a separate start. UltiMaker cannot store without starting.
+    public var startsWithUpload: Bool {
+        switch self {
+        case .astroBox, .repetier, .flashforge, .ultiMaker: true
+        default: false
+        }
+    }
+
+    public func address(_ text: String) -> URL? {
+        let parser: HTTPPrinterKind = self == .moonraker ? .moonraker : .octoPrint
+        guard let url = parser.address(text), (1...65535).contains(url.port ?? 80) else { return nil }
+        if self == .repetier, !text.contains("://"), url.port == nil {
+            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            parts?.port = 3344
+            return parts?.url
+        }
+        return url
     }
 
     /// The connection a printer profile of OrcaSlicer names. "octoprint" is Orca's default there, so the firmware decides.

@@ -14,7 +14,9 @@ struct PrinterDeckDock: View {
     let toggleLight: (Bool) -> Void
     let pauseOrResume: (PrinterSyncStore.Control) -> Void
     let stop: () -> Void
-    let openHandy: () -> Void
+    /// The maker's own app. nil when there is none for this printer.
+    let makerApp: MakerApp?
+    let openMakerApp: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -25,10 +27,10 @@ struct PrinterDeckDock: View {
     private var isLightOn: Bool { pendingLight ?? live?.light ?? false }
     private var printing: Bool { PrinterDeckFormat.isPrinting(status) }
     private var hasJob: Bool { printing && controls.contains(.job) }
-    private var showBambuHandy: Bool { live?.isLocked == true }
+    private var isLocked: Bool { live?.isLocked == true }
 
     private var buttonCount: Int {
-        (hasLight ? 1 : 0) + (hasJob ? 2 : 0) + (showBambuHandy ? 1 : 0)
+        (hasLight ? 1 : 0) + (hasJob ? 2 : 0) + (makerApp != nil ? 1 : 0)
     }
 
     var body: some View {
@@ -51,16 +53,18 @@ struct PrinterDeckDock: View {
                         .buttonStyle(.plain)
 
                         PrinterHoldStopButton(wide: wide, colors: colors, voiceOver: voiceOver, action: stop)
-                    } else if showBambuHandy {
-                        Button(action: openHandy) {
-                            dockLabel(title: "Bambu Handy", icon: "arrow.up.right", wide: wide)
+                    }
+                    if let makerApp {
+                        Button(action: openMakerApp) {
+                            dockLabel(title: wide ? makerApp.name : makerApp.shortName, icon: "arrow.up.right", wide: wide)
                                 .foregroundStyle(colors.ink)
                                 .background(colors.surface, in: RoundedRectangle(cornerRadius: 20))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(tr("\(makerApp.name) öffnen"))
                     }
                 }
-                if showBambuHandy {
+                if isLocked {
                     HStack(spacing: 4) {
                         Text(tr("Mehr Steuerung im Entwicklermodus"))
                             .font(.footnote)
@@ -188,6 +192,98 @@ private struct PrinterHoldStopButton: View {
             Text(tr("Der Druck lässt sich danach nicht fortsetzen."))
         }
         .onDisappear { fill = 0 }
+    }
+}
+
+/// Horizontal compact tool bar used when a printer has three or more hotends/tools.
+@MainActor
+struct PrinterDeckToolStrip: View {
+    let tools: [PrinterDeckMetric]
+    let printing: Bool
+    let colors: Palette
+    let select: (PrinterDeckMetric) -> Void
+    let turnAllOff: () -> Void
+
+    private var canTurnAllOff: Bool {
+        !printing && tools.contains { $0.control != nil && ($0.target ?? 0) > 0 }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(tr("Werkzeuge"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(colors.secondary)
+                Spacer()
+                if canTurnAllOff {
+                    Button(tr("Alle aus"), action: turnAllOff)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(colors.accent)
+                        .frame(minHeight: 32)
+                }
+            }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(tools) { tool in
+                            if tool.control != nil {
+                                Button { select(tool) } label: { card(tool) }
+                                    .buttonStyle(.plain)
+                                    .accessibilityHint(tr("Öffnet den Regler."))
+                                    .id(tool.id)
+                            } else {
+                                card(tool).id(tool.id)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .onAppear {
+                    if let active = tools.first(where: \.isActive) {
+                        proxy.scrollTo(active.id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func card(_ tool: PrinterDeckMetric) -> some View {
+        let valueText = tool.current.map(tool.displayValue) ?? "–"
+        let subText = tool.target.flatMap { $0 > 0 ? tr("Ziel \(Int($0.rounded()))°") : nil } ?? tr("aus")
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+                if let c = tool.spoolColor {
+                    Circle()
+                        .fill(Color(red: Double(c.red) / 255, green: Double(c.green) / 255, blue: Double(c.blue) / 255))
+                        .overlay(Circle().strokeBorder(.black.opacity(0.2), lineWidth: 0.75))
+                        .frame(width: 8, height: 8)
+                }
+                Text(tool.title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tool.isActive ? colors.accent : colors.secondary)
+                    .lineLimit(1)
+            }
+            Text(valueText)
+                .font(.system(size: 20, weight: .bold))
+                .tracking(-0.5)
+                .monospacedDigit()
+                .foregroundStyle(colors.ink)
+                .lineLimit(1)
+            Text(subText)
+                .font(.caption2)
+                .foregroundStyle(colors.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minWidth: 84, minHeight: 74, alignment: .leading)
+        .background(tool.isActive ? colors.accent.opacity(0.10) : colors.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(tool.isActive ? colors.accent : .clear, lineWidth: 1.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(tool.title), \(valueText), \(subText)\(tool.isActive ? ", \(tr("Aktiv"))" : "")")
     }
 }
 

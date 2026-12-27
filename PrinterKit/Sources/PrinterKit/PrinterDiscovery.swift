@@ -47,7 +47,10 @@ public struct BonjourPrinter: Hashable, Sendable {
 public enum PrinterDiscovery {
     /// Each emission is the current set of results for the selected service type.
     public static func bonjour(_ kind: HTTPPrinterKind) -> AsyncThrowingStream<[BonjourPrinter], any Error> {
-        let type = kind == .moonraker ? "_moonraker._tcp" : "_octoprint._tcp"
+        bonjour(type: kind == .moonraker ? "_moonraker._tcp" : "_octoprint._tcp")
+    }
+
+    static func bonjour(type: String) -> AsyncThrowingStream<[BonjourPrinter], any Error> {
         let browser = NWBrowser(for: .bonjour(type: type, domain: nil), using: .tcp)
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             browser.browseResultsChangedHandler = { results, _ in
@@ -74,6 +77,11 @@ public enum PrinterDiscovery {
     /// Resolve the advertised hostname and port before starting URLSession requests.
     @MainActor public static func resolve(_ printer: BonjourPrinter, secure: Bool = false) async throws -> URL {
         try await BonjourResolver(printer).resolve(secure: secure)
+    }
+
+    /// The same with the IPv4 address instead of the host name, so it can be compared with printers found by address.
+    @MainActor static func resolveAddress(_ printer: BonjourPrinter) async throws -> URL {
+        try await BonjourResolver(printer, byAddress: true).resolve(secure: false)
     }
 
     /// Passive LAN discovery. Off by default so an app without the multicast entitlement can use manual IP entry.
@@ -169,8 +177,10 @@ public enum PrinterDiscovery {
     private let service: NetService
     private var pending: CheckedContinuation<URL, any Error>?
     private var secure = false
+    private let byAddress: Bool
 
-    init(_ printer: BonjourPrinter) {
+    init(_ printer: BonjourPrinter, byAddress: Bool = false) {
+        self.byAddress = byAddress
         let type = printer.type.hasSuffix(".") ? printer.type : printer.type + "."
         service = NetService(domain: printer.domain, type: type, name: printer.name)
     }
@@ -197,10 +207,20 @@ public enum PrinterDiscovery {
         }
         var parts = URLComponents()
         parts.scheme = secure ? "https" : "http"
-        parts.host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        parts.host = (byAddress ? Self.ipv4(sender.addresses ?? []) : nil) ?? (host.hasSuffix(".") ? String(host.dropLast()) : host)
         parts.port = sender.port
         guard let url = parts.url else { finish(.failure(.unreachable)); return }
         finish(.success(url))
+    }
+
+    private static func ipv4(_ addresses: [Data]) -> String? {
+        for data in addresses where data.count >= MemoryLayout<sockaddr_in>.size {
+            let address = data.withUnsafeBytes { $0.loadUnaligned(as: sockaddr_in.self) }
+            guard address.sin_family == sa_family_t(AF_INET) else { continue }
+            let number = UInt32(bigEndian: address.sin_addr.s_addr)
+            return "\(number >> 24).\(number >> 16 & 255).\(number >> 8 & 255).\(number & 255)"
+        }
+        return nil
     }
 
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {

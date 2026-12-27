@@ -144,6 +144,11 @@ public struct PrinterSnapshot: Equatable, Sendable {
     public struct Temperature: Equatable, Sendable {
         public var current: Double?
         public var target: Double?
+
+        public init(current: Double? = nil, target: Double? = nil) {
+            self.current = current
+            self.target = target
+        }
     }
 
     public var link: Link = .disconnected
@@ -158,6 +163,10 @@ public struct PrinterSnapshot: Equatable, Sendable {
     public var light: Bool?
     public var fans: [PrinterFan] = []
     public var slots: [PrinterSlot] = []
+    /// Every hotend that can be heated, sorted by number. `nozzle` stays the active one.
+    public var tools: [PrinterTool] = []
+    /// Nozzles in the magazine of a nozzle changer
+    public var rack: [PrinterRackNozzle] = []
     public var speedPercent: Int?
     /// The only speeds the printer knows, from slow to fast. Empty if any percentage works.
     public var speedChoices: [Int] = []
@@ -217,6 +226,7 @@ public protocol PrinterConnection: Sendable {
     func states() async -> AsyncStream<PrinterSnapshot>
     func capabilities() async -> PrinterCapabilities
     func upload(file: URL, progress: @escaping PrinterUploadHandler) async throws -> PrinterUpload
+    func upload(file: URL, start: Bool, progress: @escaping PrinterUploadHandler) async throws -> PrinterUpload
     func cancelUpload() async
     func start(_ job: PrinterJob) async throws
     func set(_ setting: PrinterSetting) async throws
@@ -259,5 +269,10 @@ func uploadName(_ file: URL) throws -> String {
 }
 
 public extension PrinterConnection {
+    func upload(file: URL, start: Bool, progress: @escaping PrinterUploadHandler) async throws -> PrinterUpload {
+        guard !start else { throw PrinterConnectionError.commandRejected }
+        return try await upload(file: file, progress: progress)
+    }
+
     func set(_ setting: PrinterSetting) async throws { throw PrinterConnectionError.commandRejected }
 }
