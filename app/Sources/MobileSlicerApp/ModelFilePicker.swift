@@ -1,5 +1,6 @@
 #if os(iOS)
 import EngineClient
+import ObjectiveC
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -24,10 +25,31 @@ struct ModelFilePicker: UIViewControllerRepresentable {
         return Array(Set(types)).filter { type in !others.contains { $0.conforms(to: type) } }
     }
 
+    /// LiveContainer and its variants (zContainer) exchange this method with one of their own that lets every file through.
+    private static let containerMethods: (Method, Method)? = {
+        guard let current = class_getInstanceMethod(UIDocumentPickerViewController.self, Selector(("initForOpeningContentTypes:asCopy:"))),
+              let original = class_getInstanceMethod(UIDocumentPickerViewController.self, Selector(("hook_initForOpeningContentTypes:asCopy:")))
+        else { return nil }
+        return (current, original)
+    }()
+
+    static var runsInContainer: Bool { containerMethods != nil }
+    /// Setting for the container only: false leaves its picker as it is, in case iOS greys out a file that would work.
+    static let filterKey = "import.filter"
+
+    /// The picker with our file types. In a container the exchange is undone just while the picker is made.
+    private static func makePicker() -> UIDocumentPickerViewController {
+        let wanted = UserDefaults.standard.object(forKey: filterKey) as? Bool ?? true
+        let methods = wanted ? containerMethods : nil
+        if let methods { method_exchangeImplementations(methods.0, methods.1) }
+        defer { if let methods { method_exchangeImplementations(methods.0, methods.1) } }
+        return UIDocumentPickerViewController(forOpeningContentTypes: modelTypes, asCopy: true)
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator(choose: choose, cancel: cancel) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.modelTypes, asCopy: true)
+        let picker = Self.makePicker()
         picker.allowsMultipleSelection = multiple
         picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator

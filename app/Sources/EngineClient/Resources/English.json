@@ -462,6 +462,7 @@
   "Nur hochladen": "Upload only",
   "Nur nötig, wenn du bei PrusaLink Benutzername und Passwort statt eines API-Schlüssels nutzt.": "Only needed if you use a username and password with PrusaLink instead of an API key.",
   "Nur nötig, wenn du in Duet Web Control ein Passwort vergeben hast.": "Only needed if you set a password in Duet Web Control.",
+  "Nur passende Dateien beim Import": "Only matching files when importing",
   "Nur senkrecht": "Vertical only",
   "Nur waagerecht": "Horizontal only",
   "Nächste Ecke": "Next corner",

@@ -480,6 +480,7 @@ private struct WorkspaceView: View {
     @State private var showAbout = false
     @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.current.rawValue
     @State private var languageChanged = false
+    @AppStorage(ModelFilePicker.filterKey) private var importFilter = true
     @AppStorage("editor.pin.area") private var pinArea = ""
     @AppStorage("editor.pin.large") private var pinLarge = false
     @AppStorage("editor.pin.corner") private var pinCorner = 1
@@ -722,6 +723,7 @@ private struct WorkspaceView: View {
             Picker(tr("Sprache"), selection: Binding(get: { language }, set: { language = $0; languageChanged = $0 != AppLanguage.current.rawValue })) {
                 ForEach(AppLanguage.allCases, id: \.rawValue) { Text($0.name) }
             }.pickerStyle(.menu)
+            if ModelFilePicker.runsInContainer { Toggle(tr("Nur passende Dateien beim Import"), isOn: $importFilter) }
             Button(tr("Über MobileSlicer"), systemImage: "info.circle") { showAbout = true }
             Link(destination: AboutView.issues) { Label(tr("Problem melden"), systemImage: "exclamationmark.bubble") }
         } label: {
