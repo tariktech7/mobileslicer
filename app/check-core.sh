@@ -126,6 +126,8 @@ nonisolated final class LinuxOrcaTransport: EngineTransport, @unchecked Sendable
     private let workCond = NSCondition()
     private var pending: (() -> Void)?
     private var thread: Thread?
+    /// Set by tools/screens/record.swift to keep the answers for the screenshot runs.
+    nonisolated(unsafe) static var record: ((String, String, Data) -> Void)?
 
     init() {
         let ready = DispatchSemaphore(value: 0)
@@ -170,6 +172,7 @@ nonisolated final class LinuxOrcaTransport: EngineTransport, @unchecked Sendable
         let box = Unmanaged<HostBox>.fromOpaque(ctx).takeUnretainedValue()
         let kind = String(cString: k)
         let data = d != nil ? Data(String(cString: d!).utf8) : Data("{}".utf8)
+        record?("event:" + kind, "", data)
         do {
             try box.host.receive(kind: kind, json: data)
         } catch {
@@ -213,7 +216,9 @@ nonisolated final class LinuxOrcaTransport: EngineTransport, @unchecked Sendable
         let s = String(data: arguments, encoding: .utf8) ?? "{}"
         return try runOnCoreThread {
             let raw = command.withCString { cp in s.withCString { ap in orca_call(cp, ap) } }
-            return try takeOwned(raw)
+            let reply = try takeOwned(raw)
+            Self.record?(command, s, reply)
+            return reply
         }
     }
 }
@@ -314,7 +319,7 @@ Task.detached {
     do {
         // 1. Start (mit wiederverwendetem Datenordner, fester Core-Thread fuer AppConfig::save)
         let transport = LinuxOrcaTransport()
-        let engine = try await EngineClient(transport: transport, resources: resURL, data: dataURL, language: "de", host: host)
+        let engine = try await EngineClient(transport: transport, resources: resURL, data: dataURL, language: ProcessInfo.processInfo.environment["MS_LANG"] ?? "de", host: host)
         let bootSec = Date().timeIntervalSince(t0)
         step(String(format: "1. Start OK (version=%@, language=%@, %.2fs)", engine.info.version, engine.info.language, bootSec))
 

@@ -5,9 +5,9 @@ import EngineClient
 extension PresetKind {
     var title: String {
         switch self {
-        case .printer: "Drucker"
+        case .printer: tr("Drucker")
         case .filament: "Filament"
-        case .process: "Prozess"
+        case .process: tr("Prozess")
         }
     }
 }
@@ -15,9 +15,9 @@ extension PresetKind {
 extension SettingsMode {
     var title: String {
         switch self {
-        case .simple: "Einfach"
-        case .advanced: "Erweitert"
-        case .expert: "Experte"
+        case .simple: tr("Einfach")
+        case .advanced: tr("Erweitert")
+        case .expert: tr("Experte")
         }
     }
 }
@@ -58,25 +58,26 @@ struct ProcessSettingsView: View {
     var body: some View {
         Group {
             if store.engine == nil {
-                ContentUnavailableView("Engine nicht enthalten", systemImage: "slider.horizontal.3",
-                                       description: Text("Die Einstellungen sind mit eingebauter Engine verfügbar."))
+                ContentUnavailableView(tr("Engine nicht enthalten"), systemImage: "slider.horizontal.3",
+                                       description: Text(tr("Die Einstellungen sind mit eingebauter Engine verfügbar.")))
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        presets
-                        if sidebar || store.scope != nil { scopeMenu }
+                        if !insidePage { presets }
+                        if !insidePage, sidebar || store.scope != nil { scopeMenu }
                         if let problem = store.problem { failure(problem) }
                         if store.current != nil {
-                            tabSwitch
+                            if !insidePage { tabSwitch }
                             if frequent { favorites }
                             else { allFields }
                         } else if store.busy || store.problem == nil {
-                            ProgressView("Einstellungen werden geladen …")
+                            ProgressView(tr("Einstellungen werden geladen …"))
                                 .frame(maxWidth: .infinity, minHeight: 88)
                         }
                     }
                     .padding(14)
                 }
+                .id(insidePage ? page?.title : nil)
                 .scrollDismissesKeyboard(.interactively)
             }
         }
@@ -90,6 +91,9 @@ struct ProcessSettingsView: View {
         }
     }
 
+    /// A group of settings gets the whole screen and starts at its top.
+    private var insidePage: Bool { !frequent && page != nil && store.current != nil }
+
     private var presets: some View {
         VStack(spacing: 0) {
             ForEach(PresetKind.allCases, id: \.self) { kind in
@@ -100,13 +104,17 @@ struct ProcessSettingsView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(kind.title).font(.headline).foregroundStyle(colors.ink)
-                            Text(store.presetDetail(kind) ?? "Profil nicht geladen")
+                            Text(store.presetDetail(kind) ?? tr("Profil nicht geladen"))
                                 .font(.subheadline).foregroundStyle(colors.secondary).lineLimit(2)
                         }
                         Spacer(minLength: 0)
-                        if kind == .filament, let swatch = store.presets?.filaments.first?.color,
-                           let color = Color(filamentHex: swatch) {
-                            Circle().fill(color).frame(width: 14, height: 14).accessibilityHidden(true)
+                        if kind == .filament, let filaments = store.presets?.filaments {
+                            HStack(spacing: 4) {
+                                ForEach(Array(filaments.prefix(6).enumerated()), id: \.offset) { _, filament in
+                                    Circle().fill(Color(filamentHex: filament.color) ?? .clear).stroke(colors.border)
+                                        .frame(width: 14, height: 14)
+                                }
+                            }.accessibilityHidden(true)
                         }
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                             .foregroundStyle(colors.secondary)
@@ -124,7 +132,7 @@ struct ProcessSettingsView: View {
     private var scopeMenu: some View {
         Menu {
             Button("Global") { Task { await store.chooseScope(nil) } }
-            Menu("Objekte") {
+            Menu(tr("Objekte")) {
                 if let project, !project.objects.isEmpty {
                     ForEach(Array(project.objects.indices), id: \.self) { index in
                         Button(project.objects[index].name) {
@@ -132,24 +140,24 @@ struct ProcessSettingsView: View {
                         }
                     }
                 } else {
-                    Text("Kein Objekt geöffnet")
+                    Text(tr("Kein Objekt geöffnet"))
                 }
             }
         } label: {
             let name = store.scope.flatMap { selection in
                 project.flatMap { $0.objects.indices.contains(selection.obj) ? $0.objects[selection.obj].name : nil }
             }
-            Label(name.map { "Objekte · " + $0 } ?? "Global", systemImage: "line.3.horizontal.decrease")
+            Label(name.map { tr("Objekte · ") + $0 } ?? "Global", systemImage: "line.3.horizontal.decrease")
                 .lineLimit(1).frame(minHeight: 44)
         }
         .disabled(store.busy || store.global == nil)
-        .accessibilityLabel("Geltungsbereich der Prozesseinstellungen")
+        .accessibilityLabel(tr("Geltungsbereich der Prozesseinstellungen"))
     }
 
     private var tabSwitch: some View {
-        settingsSegments([true, false], selected: frequent, title: { $0 ? "Häufig" : "Alle" }) {
+        settingsSegments([true, false], selected: frequent, title: { $0 ? tr("Häufig") : tr("Alle") }) {
             frequent = $0
-        }.accessibilityLabel("Einstellungen")
+        }.accessibilityLabel(tr("Einstellungen"))
     }
 
     private var favorites: some View {
@@ -157,14 +165,14 @@ struct ProcessSettingsView: View {
         let fields = store.favorites.keys.compactMap { entries[$0].flatMap { store.field($0) } }
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Häufig genutzt").font(.headline).foregroundStyle(colors.secondary)
+                Text(tr("Häufig genutzt")).font(.headline).foregroundStyle(colors.secondary)
                 Spacer()
-                Button(arranging ? "Fertig" : "Reihenfolge") { arranging.toggle() }
+                Button(arranging ? tr("Fertig") : tr("Reihenfolge")) { arranging.toggle() }
                     .font(.subheadline).frame(minHeight: 44)
                     .disabled(fields.count < 2 && !arranging)
             }
             if fields.isEmpty {
-                Text("Unter „Alle“ kannst du Einstellungen mit dem Stern hinzufügen.")
+                Text(tr("Unter „Alle“ kannst du Einstellungen mit dem Stern hinzufügen."))
                     .foregroundStyle(colors.secondary)
             } else {
                 VStack(spacing: 0) {
@@ -180,10 +188,11 @@ struct ProcessSettingsView: View {
 
     private var allFields: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if !insidePage {
             HStack {
                 Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                TextField("Einstellung suchen …", text: $query)
-                    .autocorrectionDisabled().accessibilityLabel("Alle Einstellungen durchsuchen")
+                TextField(tr("Einstellung suchen …"), text: $query)
+                    .autocorrectionDisabled().accessibilityLabel(tr("Alle Einstellungen durchsuchen"))
             }
             .padding(.horizontal, 12).frame(minHeight: 44)
             .settingsCard(colors)
@@ -191,14 +200,18 @@ struct ProcessSettingsView: View {
                 settingsSegments(SettingsMode.allCases, selected: mode, title: { $0.title }) { value in
                     Task { await store.setMode(value) }
                 }
-                .disabled(store.busy).accessibilityLabel("Detailgrad")
+                .disabled(store.busy).accessibilityLabel(tr("Detailgrad"))
+            }
             }
             if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchResults
             } else if let page {
                 Button { self.page = nil } label: {
-                    Label(page.title, systemImage: "chevron.left").font(.headline).frame(minHeight: 44)
-                }.accessibilityLabel("Zurück zu allen Gruppen")
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.left").font(.headline)
+                        Text(page.title).font(.title3.weight(.semibold))
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.accessibilityLabel(tr("Zurück zu allen Gruppen"))
                 ForEach(page.groups) { group in
                     let fields = group.options.compactMap { option in
                         store.field(ProcessLayout.Entry(option: option, page: page.title, group: group.title),
@@ -251,12 +264,14 @@ struct ProcessSettingsView: View {
             }
         }
         .padding(3).background(colors.control, in: RoundedRectangle(cornerRadius: 10))
+        // Without this a label for the whole group would replace the names of its buttons in VoiceOver.
+        .accessibilityElement(children: .contain)
     }
 
     private var searchResults: some View {
         let fields = store.layout?.search(query, in: store.schema).compactMap { store.field($0) } ?? []
         return Group {
-            if fields.isEmpty { Text("Keine passenden Einstellungen").foregroundStyle(colors.secondary) }
+            if fields.isEmpty { Text(tr("Keine passenden Einstellungen")).foregroundStyle(colors.secondary) }
             else {
                 LazyVStack(spacing: 0) {
                     ForEach(fields) { field in
@@ -302,16 +317,16 @@ struct ProcessSettingsView: View {
             if let edit = failedChange {
                 Text("\(edit.field.title) · \(edit.value.summary)").font(.subheadline)
                 HStack {
-                    Button("Erneut versuchen") {
+                    Button(tr("Erneut versuchen")) {
                         guard edit.scope == store.scope, edit.preset == store.global?.preset,
                               let current = store.field(edit.field.entry) else { return }
                         Task { await change(current, edit.value) }
                     }
                     .disabled(edit.scope != store.scope || edit.preset != store.global?.preset)
-                    Button("Eingabe verwerfen") { failedChange = nil; store.problem = nil }
+                    Button(tr("Eingabe verwerfen")) { failedChange = nil; store.problem = nil }
                 }.frame(minHeight: 44)
             } else {
-                Button("Neu laden") { Task { await store.load(force: true) } }.frame(minHeight: 44)
+                Button(tr("Neu laden")) { Task { await store.load(force: true) } }.frame(minHeight: 44)
             }
         }
         .padding(12)

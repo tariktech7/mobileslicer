@@ -43,10 +43,10 @@ public enum SyncApplyError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .projectChanged: "Das Projekt hat sich geändert. Öffne den Abgleich erneut."
-        case .incompatiblePlate: "Das aktuelle Druckerprofil unterstützt die eingetragene Platte nicht."
+        case .projectChanged: tr("Das Projekt hat sich geändert. Öffne den Abgleich erneut.")
+        case .incompatiblePlate: tr("Das aktuelle Druckerprofil unterstützt die eingetragene Platte nicht.")
         case .partial(let count, let reason):
-            "Übernahme unterbrochen. \(count) Zuordnungen sind vollständig übernommen. Teile der nächsten Zuordnung können bereits geändert sein. \(reason)"
+            tr("Übernahme unterbrochen. \(count) Zuordnungen sind vollständig übernommen. Teile der nächsten Zuordnung können bereits geändert sein. \(reason)")
         }
     }
 }

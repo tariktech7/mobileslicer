@@ -20,8 +20,9 @@ struct EditorSheetView: View {
                 case .calibration: CalibrationList(model: model) { dismiss() }
                 }
             }
+            .listColors()
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
                 if let problem = model.editor.problem {
                     HStack(spacing: 8) {
@@ -29,7 +30,7 @@ struct EditorSheetView: View {
                         Spacer(minLength: 0)
                         Button { model.editor.problem = nil } label: {
                             Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.accessibilityLabel("Hinweis schließen")
+                        }.accessibilityLabel(tr("Hinweis schließen"))
                     }
                     .padding(.leading, 12).frame(maxWidth: .infinity).background(.background)
                 }
@@ -37,18 +38,34 @@ struct EditorSheetView: View {
         }
         .id(panel)
         .interactiveDismissDisabled(model.editor.busy)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large]).sheetColors()
     }
 
     private var title: String {
         switch panel {
-        case .objects: "Objekte"
-        case .plates: "Platten"
-        case .more: "Werkzeuge"
-        case .filaments: "Filamente"
-        case .legend: "Legende"
-        case .calibration: "Kalibrierung"
+        case .objects: tr("Objekte")
+        case .plates: tr("Platten")
+        case .more: tr("Werkzeuge")
+        case .filaments: tr("Filamente")
+        case .legend: tr("Legende")
+        case .calibration: tr("Kalibrierung")
         }
+    }
+}
+
+/// Symbol in the accent colour, text in ink, so that long lists of commands stay readable.
+private struct CommandLabel: View {
+    let title, icon: String
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        let colors = Palette(scheme: scheme)
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(colors.accent).frame(width: 26)
+            Text(title).foregroundStyle(colors.ink)
+            Spacer(minLength: 0)
+        }.opacity(enabled ? 1 : 0.4).frame(minHeight: 44).contentShape(Rectangle())
     }
 }
 
@@ -60,33 +77,33 @@ private struct EditorMoreView: View {
 
     var body: some View {
         List {
-            Section("Projekt") {
-                command("Projekt sichern (3MF)") { dismiss(); await model.saveProject() }
+            Section(tr("Projekt")) {
+                command(tr("Projekt sichern (3MF)"), "square.and.arrow.down") { dismiss(); await model.saveProject() }
                     .disabled(model.project?.objects.isEmpty != false)
-                Button("Filamente") { model.editor.panel = .filaments }.frame(minHeight: 44)
-                Button("Objekte") { model.editor.panel = .objects }.frame(minHeight: 44)
-                Button("Platten") { model.editor.panel = .plates }.frame(minHeight: 44)
-                Button("Kalibrierung") { model.editor.panel = .calibration }.frame(minHeight: 44)
-                command("Rückgängig") { await model.editProject { try await $0.undo() } }
+                Button { model.editor.panel = .filaments } label: { CommandLabel(title: tr("Filamente"), icon: "paintpalette") }
+                Button { model.editor.panel = .objects } label: { CommandLabel(title: tr("Objekte"), icon: "list.bullet") }
+                Button { model.editor.panel = .plates } label: { CommandLabel(title: tr("Platten"), icon: "square.stack") }
+                Button { model.editor.panel = .calibration } label: { CommandLabel(title: tr("Kalibrierung"), icon: "slider.horizontal.3") }
+                command(tr("Rückgängig"), "arrow.uturn.backward") { await model.editProject { try await $0.undo() } }
                     .disabled(model.project?.canUndo != true)
-                command("Wiederholen") { await model.editProject { try await $0.redo() } }
+                command(tr("Wiederholen"), "arrow.uturn.forward") { await model.editProject { try await $0.redo() } }
                     .disabled(model.project?.canRedo != true)
-                command("Automatisch anordnen") {
+                command(tr("Automatisch anordnen"), "square.grid.2x2") {
                     let plate = model.project?.currentPlate ?? 0
                     if await model.editProject({ try await $0.arrange(plate: plate) }) { dismiss() }
                 }
-                command("Automatisch ausrichten") { if await model.editProject({ try await $0.orient() }) { dismiss() } }
+                command(tr("Automatisch ausrichten"), "rotate.right") { if await model.editProject({ try await $0.orient() }) { dismiss() } }
             }
             if model.editTarget != nil {
-                Section("Objekt") {
-                    command("Auf Fläche ablegen") { dismiss(); await model.openEditorGizmo(.lay) }
-                    command("Schneiden") { dismiss(); await model.openEditorGizmo(.cut) }
-                    Menu("Malen") {
+                Section(tr("Objekt")) {
+                    command(tr("Auf Fläche ablegen"), "square.on.square") { dismiss(); await model.openEditorGizmo(.lay) }
+                    command(tr("Schneiden"), "scissors") { dismiss(); await model.openEditorGizmo(.cut) }
+                    Menu {
                         ForEach(PaintKind.allCases) { kind in
                             Button(kind.title) { dismiss(); Task { await model.openPainter(kind) } }
                         }
-                    }.frame(minHeight: 44)
-                    Menu("Spiegeln") {
+                    } label: { CommandLabel(title: tr("Malen"), icon: "paintbrush") }
+                    Menu {
                         ForEach(TransformAxis.allCases, id: \.self) { axis in
                             Button(axis.title) {
                                 Task {
@@ -95,27 +112,32 @@ private struct EditorMoreView: View {
                                 }
                             }
                         }
-                    }.frame(minHeight: 44)
-                    command("Duplizieren") { if await model.editProject({ try await $0.duplicateSelection() }) { dismiss() } }
-                    command("In Teile aufteilen") {
+                    } label: { CommandLabel(title: tr("Spiegeln"), icon: "arrow.left.and.right") }
+                    command(tr("Duplizieren"), "plus.square.on.square") { if await model.editProject({ try await $0.duplicateSelection() }) { dismiss() } }
+                    command(tr("In Teile aufteilen"), "puzzlepiece") {
                         guard let current = model.editTarget else { return }
                         if await model.editProject({ try await $0.split(current, asParts: true) }) { dismiss() }
                     }
-                    command("In Objekte aufteilen") {
+                    command(tr("In Objekte aufteilen"), "cube") {
                         guard let current = model.editTarget else { return }
                         if await model.editProject({ try await $0.split(current, asParts: false) }) { dismiss() }
                     }
-                    Button("Löschen", role: .destructive) { delete = true }.frame(minHeight: 44)
+                    Button(role: .destructive) { delete = true } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "trash").frame(width: 26)
+                            Text(tr("Löschen"))
+                        }.foregroundStyle(.red).frame(minHeight: 44)
+                    }
                 }
             }
         }.disabled(!model.editingAvailable)
-        .confirmationDialog("Auswahl löschen?", isPresented: $delete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) { Task { if await model.editProject({ try await $0.deleteSelection() }) { dismiss() } } }
+        .confirmationDialog(tr("Auswahl löschen?"), isPresented: $delete, titleVisibility: .visible) {
+            Button(tr("Löschen"), role: .destructive) { Task { if await model.editProject({ try await $0.deleteSelection() }) { dismiss() } } }
         }
     }
 
-    private func command(_ title: String, action: @escaping @MainActor () async -> Void) -> some View {
-        Button(title) { Task { await action() } }.frame(minHeight: 44)
+    private func command(_ title: String, _ icon: String, action: @escaping @MainActor () async -> Void) -> some View {
+        Button { Task { await action() } } label: { CommandLabel(title: title, icon: icon) }
     }
 }
 
@@ -128,50 +150,57 @@ private struct EditorFilamentsView: View {
     @State private var color = Color.clear
     @State private var busy = false
     @State private var profileSearch = ""
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         List {
             if let presets {
-                Section("Filamentplätze") {
-                    Picker("Platz", selection: $slot) {
+                Section(tr("Filamentplätze")) {
+                    Picker(tr("Platz"), selection: $slot) {
                         ForEach(presets.filaments.indices, id: \.self) { index in
                             Text("\(index+1) · \(presets.filaments[index].label)").tag(index)
                         }
                     }.frame(minHeight: 44)
-                    Button("Filamentplatz anlegen") { Task { await mutate { try await $0.addFilament() } } }.frame(minHeight: 44)
+                    Button(tr("Filamentplatz anlegen")) { Task { await mutate { try await $0.addFilament() } } }.frame(minHeight: 44)
                 }
                 if presets.filaments.indices.contains(slot), presets.filaments[slot].mixed != true {
-                    Section("Farbe und Profil") {
-                        ColorPicker("Farbe", selection: $color, supportsOpacity: false).frame(minHeight: 44)
-                        Button("Farbe übernehmen") {
-                            guard let code = hex(color) else { model.editor.problem = "Die Farbe konnte nicht gelesen werden."; return }
+                    Section(tr("Farbe und Profil")) {
+                        ColorPicker(tr("Farbe"), selection: $color, supportsOpacity: false).frame(minHeight: 44)
+                        Button(tr("Farbe übernehmen")) {
+                            guard let code = hex(color) else { model.editor.problem = tr("Die Farbe konnte nicht gelesen werden."); return }
                             let index = slot
                             Task { await mutate { try await $0.setFilamentColor(code, slot: index) } }
                         }.frame(minHeight: 44)
-                        TextField("Profil suchen", text: $profileSearch).frame(minHeight: 44)
+                        TextField(tr("Profil suchen"), text: $profileSearch).frame(minHeight: 44)
                         ForEach(profiles.filter { profileSearch.isEmpty || $0.label.localizedStandardContains(profileSearch) }, id: \.name) { p in
-                            Button(p.label) {
+                            Button {
                                 let index = slot
                                 Task { await mutate { try await $0.selectPreset(.filament, name: p.name, slot: index) } }
-                            }.frame(minHeight: 44)
+                            } label: {
+                                HStack {
+                                    Text(p.label)
+                                    Spacer()
+                                    if p.name == presets.filaments[slot].name { Image(systemName: "checkmark") }
+                                }.foregroundStyle(Palette(scheme: scheme).ink).frame(minHeight: 44).contentShape(Rectangle())
+                            }
                         }
                     }
                 }
                 if let target = model.editTarget {
-                    Section(target.vol >= 0 ? "Ausgewähltes Teil" : "Ausgewähltes Objekt") {
-                        Button("Filament \(slot+1) zuweisen") {
+                    Section(target.vol >= 0 ? tr("Ausgewähltes Teil") : tr("Ausgewähltes Objekt")) {
+                        Button(tr("Filament \(slot+1) zuweisen")) {
                             let number = slot + 1
                             Task { await model.editProject { try await $0.assignFilament(number, to: target) } }
                         }.frame(minHeight: 44).disabled(!presets.filaments.indices.contains(slot))
                         if target.vol >= 0 {
-                            Button("Filament vom Objekt erben") {
+                            Button(tr("Filament vom Objekt erben")) {
                                 Task { await model.editProject { try await $0.assignFilament(0, to: target) } }
                             }.frame(minHeight: 44)
                         }
                     }
                 }
-            } else if busy { ProgressView("Filamente werden geladen …") }
-            else { Button("Filamente laden") { Task { await load() } } }
+            } else if busy { ProgressView(tr("Filamente werden geladen …")) }
+            else { Button(tr("Filamente laden")) { Task { await load() } } }
         }
         .scrollDismissesKeyboard(.interactively)
         .disabled(busy || model.editor.busy)

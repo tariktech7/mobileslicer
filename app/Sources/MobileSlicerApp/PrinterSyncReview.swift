@@ -3,7 +3,7 @@ import SwiftUI
 import EngineClient
 
 struct PrinterSyncReview: Identifiable {
-    enum Purpose: Equatable, Sendable { case filaments, openedProject, slice, export }
+    enum Purpose: Equatable, Sendable { case filaments, openedProject, slice, export, send }
     enum Decision { case adoptFilaments([PrinterSyncMatch]), mapFilaments, applyBed, keepProject, settings, printer }
 
     let id = UUID()
@@ -110,7 +110,7 @@ struct PrinterSyncReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Abbrechen") { dismiss() }.disabled(applying)
+                    CloseButton(tr("Abbrechen")) { dismiss() }.disabled(applying)
                 }
             }
         }
@@ -120,10 +120,11 @@ struct PrinterSyncReviewView: View {
 
     private var title: String {
         switch review.purpose {
-        case .filaments: "Filamente übernehmen"
-        case .openedProject: "Druckplatte"
-        case .slice: "Vor dem Slicen"
-        case .export: "Vor dem Export"
+        case .filaments: tr("Filamente übernehmen")
+        case .openedProject: tr("Druckplatte")
+        case .slice: tr("Vor dem Slicen")
+        case .export: tr("Vor dem Export")
+        case .send: tr("Vor dem Senden")
         }
     }
 
@@ -134,8 +135,8 @@ struct PrinterSyncReviewView: View {
             Text(headline).font(.title3.weight(.semibold))
             Text(explanation).font(.subheadline).foregroundStyle(colors.secondary)
             if !review.online {
-                Label("Drucker gerade offline" + (review.printer.reading.map {
-                    ", Stand \($0.time.formatted(date: .abbreviated, time: .shortened))"
+                Label(tr("Drucker gerade offline") + (review.printer.reading.map {
+                    tr(", Stand \($0.time.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.current.locale)))")
                 } ?? ""), systemImage: "wifi.slash")
                     .font(.footnote).foregroundStyle(colors.secondary).padding(.top, 4)
             }
@@ -144,21 +145,22 @@ struct PrinterSyncReviewView: View {
 
     private var headline: String {
         switch review.purpose {
-        case .filaments: return "Filamente vom Drucker holen"
-        case .openedProject: return "Das Projekt nutzt eine andere Platte"
-        case .slice, .export:
+        case .filaments: return tr("Filamente vom Drucker holen")
+        case .openedProject: return tr("Das Projekt nutzt eine andere Platte")
+        case .slice, .export, .send:
             let count = findings
-            if count == 0 { return review.online ? "Alles bereit" : "Drucker offline" }
-            return count == 1 ? "1 Hinweis zum Drucker" : "\(count) Hinweise zum Drucker"
+            if count == 0 { return review.online ? tr("Alles bereit") : tr("Drucker offline") }
+            return count == 1 ? tr("1 Hinweis zum Drucker") : tr("\(count) Hinweise zum Drucker")
         }
     }
 
     private var explanation: String {
         switch review.purpose {
-        case .filaments: "So werden die Fächer den Filamenten im Projekt zugeordnet."
-        case .openedProject: "Welche Platte soll gelten?"
-        case .slice: findings == 0 ? "Du kannst jetzt slicen." : "Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem slicen."
-        case .export: findings == 0 ? "Du kannst jetzt exportieren." : "Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem exportieren."
+        case .filaments: tr("So werden die Fächer den Filamenten im Projekt zugeordnet.")
+        case .openedProject: tr("Welche Platte soll gelten?")
+        case .slice: findings == 0 ? tr("Du kannst jetzt slicen.") : tr("Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem slicen.")
+        case .export: findings == 0 ? tr("Du kannst jetzt exportieren.") : tr("Hier passt das Projekt nicht genau zum Drucker. Du kannst es anpassen oder unten trotzdem exportieren.")
+        case .send: findings == 0 ? tr("Du kannst jetzt senden.") : tr("Hier passt das Projekt nicht genau zum Drucker. Wenn du etwas anpasst, wird neu geslict.")
         }
     }
 
@@ -179,22 +181,22 @@ struct PrinterSyncReviewView: View {
     private var cards: [Card] {
         var result: [Card] = []
         if review.printer.model == nil {
-            result.append(Card(id: "model", icon: "printer", title: "Druckermodell fehlt",
-                               text: "Gib an, welches Modell du hast.", button: "Modell angeben", decision: .printer))
+            result.append(Card(id: "model", icon: "printer", title: tr("Druckermodell fehlt"),
+                               text: tr("Gib an, welches Modell du hast."), button: tr("Modell angeben"), decision: .printer))
         }
         if review.printer.bed == nil {
-            result.append(Card(id: "nobed", icon: "square.dashed", title: "Eingelegte Platte unbekannt",
-                               text: "Gib an, welche Platte im Drucker liegt.", button: "Platte angeben", decision: .printer))
+            result.append(Card(id: "nobed", icon: "square.dashed", title: tr("Eingelegte Platte unbekannt"),
+                               text: tr("Gib an, welche Platte im Drucker liegt."), button: tr("Platte angeben"), decision: .printer))
         } else if review.haveBedMismatch {
-            let plate = review.project.printer.bedType?.types.first { $0.value == review.project.bed }?.label ?? "andere Platte"
-            result.append(Card(id: "bed", icon: "square.on.square", title: "Andere Druckplatte",
-                               text: "Projekt: \(plate)\nIm Drucker: \(review.printer.bed?.label ?? "unbekannt")",
-                               button: "Platte aus dem Drucker nehmen", decision: .applyBed))
+            let plate = review.project.printer.bedType?.types.first { $0.value == review.project.bed }?.label ?? tr("andere Platte")
+            result.append(Card(id: "bed", icon: "square.on.square", title: tr("Andere Druckplatte"),
+                               text: tr("Projekt: \(plate)\nIm Drucker: \(review.printer.bed?.label ?? "unbekannt")"),
+                               button: tr("Platte aus dem Drucker nehmen"), decision: .applyBed))
         }
         for (index, warning) in review.machineWarnings.enumerated() {
             if case .bed = warning { continue }
             result.append(Card(id: "machine\(index)", icon: "exclamationmark.triangle", title: machineTitle(warning),
-                               text: machineMessage(warning), button: "Einstellungen öffnen", decision: .settings))
+                               text: machineMessage(warning), button: tr("Einstellungen öffnen"), decision: .settings))
         }
         return result
     }
@@ -215,36 +217,36 @@ struct PrinterSyncReviewView: View {
     @ViewBuilder private var filamentCard: some View {
         if let error = review.catalogError {
             box {
-                cardTitle("exclamationmark.triangle", "Filamentprofile nicht lesbar")
+                cardTitle("exclamationmark.triangle", tr("Filamentprofile nicht lesbar"))
                 Text(error).font(.subheadline).foregroundStyle(colors.secondary)
             }
         }
         if !rows.isEmpty {
             box {
                 if review.purpose == .filaments {
-                    cardTitle("circle.hexagongrid", review.fillingEmptyProject ? "Belegte Fächer" : "Zuordnung", warning: false)
+                    cardTitle("circle.hexagongrid", review.fillingEmptyProject ? tr("Belegte Fächer") : tr("Zuordnung"), warning: false)
                 } else {
                     cardTitle(filamentsDiffer ? "exclamationmark.triangle" : "checkmark.circle",
-                              filamentsDiffer ? "Filamente weichen ab" : "Filamente passen", warning: filamentsDiffer)
+                              filamentsDiffer ? tr("Filamente weichen ab") : tr("Filamente passen"), warning: filamentsDiffer)
                 }
                 ForEach(rows) { row in
                     if row.id != rows.first?.id { Divider() }
                     filamentRow(row)
                 }
                 if review.purpose != .filaments, filamentsDiffer, review.printer.reading?.spools.isEmpty == false {
-                    fixButton("Filamente anpassen") { submit(.mapFilaments) }
+                    fixButton(tr("Filamente anpassen")) { submit(.mapFilaments) }
                 }
                 if review.purpose == .filaments, rows.contains(where: { !$0.warnings.isEmpty }) {
-                    fixButton("Filamentprofile öffnen") { submit(.settings) }
+                    fixButton(tr("Filamentprofile öffnen")) { submit(.settings) }
                 }
             }
             if review.purpose != .filaments, review.project.nozzleDiameters.count > 1,
                review.project.filaments.contains(where: { $0.nozzleID == nil }) {
-                Label("Welche Düse welches Filament druckt, legt die Automatik beim Slicen fest.", systemImage: "info.circle")
+                Label(tr("Welche Düse welches Filament druckt, legt die Automatik beim Slicen fest."), systemImage: "info.circle")
                     .font(.footnote).foregroundStyle(colors.secondary).padding(.horizontal, 4)
             }
         } else if review.purpose == .filaments {
-            box { Text("Der Drucker meldet keine belegten Fächer.").font(.subheadline) }
+            box { Text(tr("Der Drucker meldet keine belegten Fächer.")).font(.subheadline) }
         }
     }
 
@@ -259,7 +261,7 @@ struct PrinterSyncReviewView: View {
                 }
                 if review.purpose == .filaments, !review.fillingEmptyProject, !row.filament.mixed {
                     Menu {
-                        Button("Automatischer Vorschlag") { choices.removeValue(forKey: row.id) }
+                        Button(tr("Automatischer Vorschlag")) { choices.removeValue(forKey: row.id) }
                         ForEach(review.printer.reading?.spools ?? []) { spool in
                             Button("\(spool.title) · \(spool.material ?? occupancy(spool))") { choices[row.id] = spool.id }
                         }
@@ -277,7 +279,7 @@ struct PrinterSyncReviewView: View {
             }
             if review.purpose != .filaments, row.warnings.isEmpty, let profile = row.profile,
                profile.id != row.filament.profileName {
-                Text("Im Drucker: \(profile.label)").font(.footnote).foregroundStyle(colors.secondary)
+                Text(tr("Im Drucker: \(profile.label)")).font(.footnote).foregroundStyle(colors.secondary)
             }
             ForEach(Array(row.warnings.enumerated()), id: \.offset) { _, warning in
                 Text(message(warning)).font(.footnote).foregroundStyle(colors.secondary)
@@ -288,7 +290,7 @@ struct PrinterSyncReviewView: View {
     private func spoolLabel(_ row: PrinterSyncMatch) -> some View {
         HStack(spacing: 6) {
             SyncSwatch(color: row.spool?.color)
-            Text(row.spool?.title ?? "kein passendes Fach").font(.subheadline)
+            Text(row.spool?.title ?? tr("kein passendes Fach")).font(.subheadline)
             if let nozzle = row.spool?.nozzleID {
                 Text("· \(syncNozzleTitle(nozzle))").font(.footnote).foregroundStyle(colors.secondary)
             }
@@ -301,23 +303,26 @@ struct PrinterSyncReviewView: View {
         VStack(spacing: 6) {
             switch review.purpose {
             case .slice:
-                mainButton("Jetzt slicen", "scissors") { submit(.keepProject) }
-                if findings > 0 { note("Slict mit den Werten aus dem Projekt.") }
+                mainButton(tr("Jetzt slicen"), "scissors") { submit(.keepProject) }
+                if findings > 0 { note(tr("Slict mit den Werten aus dem Projekt.")) }
             case .export:
-                mainButton("Jetzt exportieren", "square.and.arrow.up") { submit(.keepProject) }
-                if findings > 0 { note("Exportiert mit den Werten aus dem Projekt.") }
+                mainButton(tr("Jetzt exportieren"), "square.and.arrow.up") { submit(.keepProject) }
+                if findings > 0 { note(tr("Exportiert mit den Werten aus dem Projekt.")) }
+            case .send:
+                mainButton(tr("Weiter zum Senden"), "paperplane.fill") { submit(.keepProject) }
+                if findings > 0 { note(tr("Sendet das Ergebnis, wie es ist.")) }
             case .openedProject:
                 if review.haveBedMismatch {
-                    mainButton("Platte aus dem Drucker nehmen", "checkmark") { submit(.applyBed) }
-                    Button("Platte des Projekts behalten") { submit(.keepProject) }.frame(minHeight: 44).disabled(blocked || applying)
+                    mainButton(tr("Platte aus dem Drucker nehmen"), "checkmark") { submit(.applyBed) }
+                    Button(tr("Platte des Projekts behalten")) { submit(.keepProject) }.frame(minHeight: 44).disabled(blocked || applying)
                 } else {
-                    mainButton("Weiter", "checkmark") { submit(.keepProject) }
+                    mainButton(tr("Weiter"), "checkmark") { submit(.keepProject) }
                 }
             case .filaments:
                 let eligible = rows.filter(\.canApply)
-                mainButton(eligible.count == 1 ? "1 Filament übernehmen" : "\(eligible.count) Filamente übernehmen", "checkmark",
+                mainButton(eligible.count == 1 ? tr("1 Filament übernehmen") : tr("\(eligible.count) Filamente übernehmen"), "checkmark",
                            enabled: !eligible.isEmpty) { submit(.adoptFilaments(eligible)) }
-                if eligible.count != rows.count { note("Die übrigen Filamente bleiben unverändert.") }
+                if eligible.count != rows.count { note(tr("Die übrigen Filamente bleiben unverändert.")) }
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: 620).frame(maxWidth: .infinity)
@@ -372,44 +377,44 @@ struct PrinterSyncReviewView: View {
     }
 
     private func occupancy(_ spool: SyncSpool) -> String {
-        spool.occupancy == .empty ? "Leer" : "Material unbekannt"
+        spool.occupancy == .empty ? tr("Leer") : tr("Material unbekannt")
     }
 
     private func machineTitle(_ warning: PrinterSync.MachineWarning) -> String {
         switch warning {
-        case .model: "Anderer Drucker"
-        case .nozzleDiameter: "Andere Düsengröße"
-        case .nozzleMissing: "Düse nicht gemeldet"
-        case .bed: "Andere Druckplatte"
+        case .model: tr("Anderer Drucker")
+        case .nozzleDiameter: tr("Andere Düsengröße")
+        case .nozzleMissing: tr("Düse nicht gemeldet")
+        case .bed: tr("Andere Druckplatte")
         }
     }
 
     private func machineMessage(_ warning: PrinterSync.MachineWarning) -> String {
         switch warning {
         case .model(let expected, let installed):
-            return "Projekt: \(expected)\nDein Drucker: \(installed)"
+            return tr("Projekt: \(expected)\nDein Drucker: \(installed)")
         case .nozzleDiameter(let id, let expected, let installed):
-            return "\(syncNozzleTitle(id))\nProjekt: \(expected.formatted()) mm\nIm Drucker: \(installed.formatted()) mm"
+            return tr("\(syncNozzleTitle(id))\nProjekt: \(expected.formatted(.number.locale(AppLanguage.current.locale))) mm\nIm Drucker: \(installed.formatted(.number.locale(AppLanguage.current.locale))) mm")
         case .nozzleMissing(let id):
-            return "\(syncNozzleTitle(id)) wurde vom Drucker nicht gemeldet. Prüfe Düsen und Profil."
+            return tr("\(syncNozzleTitle(id)) wurde vom Drucker nicht gemeldet. Prüfe Düsen und Profil.")
         case .bed(let expected, _):
-            let projectPlate = review.project.printer.bedType?.types.first { $0.value == expected }?.label ?? "andere Projektplatte"
-            return "Projektplatte \(projectPlate), verbaut \(review.printer.bed?.label ?? "unbekannt")."
+            let projectPlate = review.project.printer.bedType?.types.first { $0.value == expected }?.label ?? tr("andere Projektplatte")
+            return tr("Projektplatte \(projectPlate), verbaut \(review.printer.bed?.label ?? "unbekannt").")
         }
     }
 
     private func message(_ warning: PrinterSyncMatch.Warning) -> String {
         switch warning {
-        case .noMaterial: "Passendes Material einlegen oder ein anderes Fach wählen."
-        case .differentMaterial: "Material weicht ab. Wähle ein Fach mit passendem Material."
-        case .emptySlot: "Fach leer. Lege eine Spule ein oder wähle ein anderes Fach."
-        case .unknownOccupancy: "Belegung unbekannt. Prüfe das Fach und synchronisiere erneut."
-        case .differentNozzle: "Fach an der anderen Düse. Wähle ein Fach an der vorgesehenen Düse."
-        case .unknownNozzle: "Düse des Fachs unbekannt. Prüfe die Zuordnung am Drucker."
-        case .unknownProfile(let id): "Profil \(id) nicht verfügbar. Prüfe die installierten Filamentprofile."
-        case .ambiguousProfile: "Mehrere Profile passen. Wähle im Projekt ein eindeutiges Filamentprofil."
-        case .mixedFilament: "Mischfilament. Die Mischung bleibt im Projekt erhalten."
-        case .missingColor: "Farbe unbekannt. Prüfe das Fach und synchronisiere erneut."
+        case .noMaterial: tr("Passendes Material einlegen oder ein anderes Fach wählen.")
+        case .differentMaterial: tr("Material weicht ab. Wähle ein Fach mit passendem Material.")
+        case .emptySlot: tr("Fach leer. Lege eine Spule ein oder wähle ein anderes Fach.")
+        case .unknownOccupancy: tr("Belegung unbekannt. Prüfe das Fach und synchronisiere erneut.")
+        case .differentNozzle: tr("Fach an der anderen Düse. Wähle ein Fach an der vorgesehenen Düse.")
+        case .unknownNozzle: tr("Düse des Fachs unbekannt. Prüfe die Zuordnung am Drucker.")
+        case .unknownProfile(let id): tr("Profil \(id) nicht verfügbar. Prüfe die installierten Filamentprofile.")
+        case .ambiguousProfile: tr("Mehrere Profile passen. Wähle im Projekt ein eindeutiges Filamentprofil.")
+        case .mixedFilament: tr("Mischfilament. Die Mischung bleibt im Projekt erhalten.")
+        case .missingColor: tr("Farbe unbekannt. Prüfe das Fach und synchronisiere erneut.")
         }
     }
 }

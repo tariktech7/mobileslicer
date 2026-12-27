@@ -16,11 +16,17 @@ struct SettingEditor: View {
         self.field = field
         if case .vector(let values) = field.value {
             vector = true
-            _draft = State(initialValue: values)
+            _draft = State(initialValue: values.map { Self.shown($0, field) })
         } else {
             vector = false
-            _draft = State(initialValue: [field.scalar ?? ""])
+            _draft = State(initialValue: [Self.shown(field.scalar ?? "", field)])
         }
+    }
+
+    /// Numbers with the decimal sign of the chosen language. Both signs are accepted when saving.
+    private static func shown(_ text: String, _ field: ProcessSetting) -> String {
+        field.definition.type.isNumeric && field.choices.isEmpty
+            ? text.replacingOccurrences(of: ".", with: AppLanguage.current.decimalSeparator) : text
     }
 
     var body: some View {
@@ -32,45 +38,44 @@ struct SettingEditor: View {
                 }
                 if field.enabled {
                     Section {
-                        if draft.isEmpty { Text("Keine Werte vorhanden").foregroundStyle(.secondary) }
+                        if draft.isEmpty { Text(tr("Keine Werte vorhanden")).foregroundStyle(.secondary) }
                         ForEach(draft.indices, id: \.self) { index in
                             if !vector || field.elementVisible(index) {
-                                editor($draft[index], name: vector ? "Wert \(index + 1)" : field.title)
+                                editor($draft[index], name: vector ? tr("Wert \(index + 1)") : field.title)
                                     .disabled(vector && !field.elementEnabled(index))
                             }
                         }
-                        if !field.definition.sidetext.isEmpty {
-                            Text(field.definition.sidetext).font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if let bounds = limits { Text(bounds).font(.footnote).foregroundStyle(.secondary) }
+                    } footer: {
+                        if let bounds = limits { Text(bounds) }
                     }
                     if field.changed {
-                        Section { Button("Wert zurücksetzen") { Task { await reset() } }.frame(minHeight: 44) }
+                        Section { Button(tr("Wert zurücksetzen")) { Task { await reset() } }.frame(minHeight: 44) }
                     }
                 } else {
-                    Section { LabeledContent("Wert", value: field.display) }
+                    Section { LabeledContent(tr("Wert"), value: field.display) }
                 }
                 if let problem {
                     Section { Label(problem, systemImage: "exclamationmark.circle") }
                 }
             }
+            .listColors()
             .disabled(store.busy)
             .navigationTitle(field.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(field.enabled ? "Abbrechen" : "Schließen") { dismiss() }
+                    CloseButton(field.enabled ? tr("Abbrechen") : tr("Schließen")) { dismiss() }
                         .disabled(store.busy)
                 }
                 if field.enabled {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Übernehmen") { Task { await save() } }
+                        Button(tr("Übernehmen")) { Task { await save() } }
                             .disabled(store.busy || draft.isEmpty)
                     }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large]).sheetColors()
         .interactiveDismissDisabled(store.busy)
     }
 
@@ -92,7 +97,7 @@ struct SettingEditor: View {
             } else {
                 Picker(name, selection: value) {
                     if !field.choices.contains(where: { $0.id == value.wrappedValue }) {
-                        Text(value.wrappedValue.isEmpty ? "Nicht gewählt" : value.wrappedValue).tag(value.wrappedValue)
+                        Text(value.wrappedValue.isEmpty ? tr("Nicht gewählt") : value.wrappedValue).tag(value.wrappedValue)
                     }
                     ForEach(field.choices) { Text($0.label).tag($0.id) }
                 }.frame(minHeight: 44)
@@ -103,20 +108,27 @@ struct SettingEditor: View {
         } else if field.definition.multiline == true {
             TextEditor(text: value).frame(minHeight: 112).accessibilityLabel(name)
         } else {
-            TextField(name, text: value)
-                .keyboardType(field.definition.type.isNumeric ? .numbersAndPunctuation : .default)
-                .textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight: 44)
+            HStack(spacing: 8) {
+                if vector { Text(name).accessibilityHidden(true) }
+                TextField(name, text: value)
+                    .multilineTextAlignment(vector ? .trailing : .leading)
+                    .keyboardType(field.definition.type.isNumeric ? .numbersAndPunctuation : .default)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !field.unit.isEmpty, !value.wrappedValue.hasSuffix("%") {
+                    Text(field.unit).foregroundStyle(.secondary)
+                }
+            }.frame(minHeight: 44)
         }
     }
 
     private var limits: String? {
         guard field.definition.type.isNumeric else { return nil }
-        let german = Locale(identifier: "de_DE")
+        let locale = AppLanguage.current.locale
         if let min = field.definition.min, let max = field.definition.max {
-            return "\(min.formatted(.number.locale(german))) bis \(max.formatted(.number.locale(german)))"
+            return tr("\(min.formatted(.number.locale(locale))) bis \(max.formatted(.number.locale(locale)))")
         }
-        if let min = field.definition.min { return "Ab \(min.formatted(.number.locale(german)))" }
-        if let max = field.definition.max { return "Bis \(max.formatted(.number.locale(german)))" }
+        if let min = field.definition.min { return tr("Ab \(min.formatted(.number.locale(locale)))") }
+        if let max = field.definition.max { return tr("Bis \(max.formatted(.number.locale(locale)))") }
         return nil
     }
 
@@ -126,11 +138,11 @@ struct SettingEditor: View {
             let values: [String]
             do {
                 values = try draft.enumerated().map { index, text in
-                    if vector && !field.elementEnabled(index) { return text }
+                    if vector && !field.elementEnabled(index), case .vector(let old) = field.value, old.indices.contains(index) { return old[index] }
                     return try ProcessValueInput.scalar(text, definition: field.definition, choices: field.choices)
                 }
             } catch {
-                problem = "Prüfe den Wert, die Einheit und den zulässigen Bereich."
+                problem = tr("Prüfe den Wert, die Einheit und den zulässigen Bereich.")
                 return
             }
             guard let first = values.first else { return }
@@ -174,7 +186,7 @@ struct PresetPicker: View {
         NavigationStack {
             List {
                 if kind == .filament, let slots = store.presets?.filaments, slots.count > 1 {
-                    Picker("Filamentplatz", selection: $slot) {
+                    Picker(tr("Filamentplatz"), selection: $slot) {
                         ForEach(slots.indices, id: \.self) { index in
                             Text("\(index + 1) · \(slots[index].label)").tag(index)
                         }
@@ -184,20 +196,20 @@ struct PresetPicker: View {
                     Section {
                         Label(problem, systemImage: "exclamationmark.circle")
                         if let attemptedName {
-                            Button("Auswahl erneut versuchen") { Task { await select(attemptedName) } }
+                            Button(tr("Auswahl erneut versuchen")) { Task { await select(attemptedName) } }
                         } else {
-                            Button("Profile neu laden") { Task { await load() } }
+                            Button(tr("Profile neu laden")) { Task { await load() } }
                         }
                     }
                 }
                 if loading {
-                    ProgressView("Profile werden geladen …")
+                    ProgressView(tr("Profile werden geladen …"))
                 } else {
                     let matches = profiles.filter {
                         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || [$0.label, $0.name, $0.vendor ?? ""].contains { $0.localizedStandardContains(query) }
                     }
-                    if matches.isEmpty && problem == nil { Text("Keine passenden Profile") }
+                    if matches.isEmpty && problem == nil { Text(tr("Keine passenden Profile")) }
                     ForEach(matches, id: \.name) { profile in
                         Button { Task { await select(profile.name) } } label: {
                             HStack {
@@ -211,19 +223,20 @@ struct PresetPicker: View {
                     }
                 }
             }
+            .listColors()
             .disabled(store.busy)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "\(kind.title) suchen")
+                        prompt: tr("\(kind.title) suchen"))
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Schließen") { dismiss() }.disabled(store.busy)
+                    CloseButton { dismiss() }.disabled(store.busy)
                 }
             }
         }
         .task { await load() }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large]).sheetColors()
         .interactiveDismissDisabled(store.busy)
     }
 

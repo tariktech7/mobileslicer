@@ -6,10 +6,10 @@ public enum EngineError: LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .unavailable: "Engine nicht enthalten"
-        case .invalidResponse: "Die Engine hat eine ungültige Antwort gesendet."
-        case .invalidFile: "Bitte eine lokale STL-, 3MF-, STEP- oder OBJ-Datei auswählen."
-        case .invalidArgument: "Die Eingabe ist ungültig."
+        case .unavailable: tr("Engine nicht enthalten")
+        case .invalidResponse: tr("Die Engine hat eine ungültige Antwort gesendet.")
+        case .invalidFile: tr("Bitte eine lokale STL-, 3MF-, STEP- oder OBJ-Datei auswählen.")
+        case .invalidArgument: tr("Die Eingabe ist ungültig.")
         case .core(let message): message
         }
     }

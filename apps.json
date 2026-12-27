@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.8",
+          "buildVersion": "8",
+          "date": "2026-12-27",
+          "localizedDescription": "English is now the default language. German: Projects, gear icon, Language.\n\nNew: \"Send to printer\" after slicing. The file goes to your Bambu Lab printer over Wi-Fi, you start it in Bambu Handy under Files. You can name the 3MF file.\n\nImproved: all menus reworked on iPhone and iPad. Readable sheets, a working legend, aligned values and clear buttons.\n\nNeu auf Deutsch: Druck direkt an den Drucker senden, 3MF benennen, alle Menüs überarbeitet. Die App startet jetzt auf Englisch, Deutsch stellst du unter Projects über das Zahnrad ein.",
+          "size": 100114767,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.8/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.7",
           "buildVersion": "7",
           "date": "2026-12-26",
@@ -55,7 +64,7 @@
       "appPermissions": {
         "entitlements": [],
         "privacy": {
-          "NSLocalNetworkUsageDescription": "MobileSlicer liest den Druckerstatus und die Filamentbelegung im lokalen Netzwerk."
+          "NSLocalNetworkUsageDescription": "MobileSlicer reads the printer status and the loaded filaments and sends your print files to the printer in your local network."
         }
       }
     }

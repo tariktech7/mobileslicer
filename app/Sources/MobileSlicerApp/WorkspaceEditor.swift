@@ -148,7 +148,7 @@ extension Workspace {
 
     func finishTransform() async {
         guard let draft = editor.transform, draft.target == editTarget else {
-            editor.problem = "Die Objektauswahl hat sich geändert."
+            editor.problem = tr("Die Objektauswahl hat sich geändert.")
             return
         }
         do {
@@ -156,7 +156,7 @@ extension Workspace {
             if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
                 editor.transform = nil
             }
-        } catch { editor.problem = "Gib eine gültige Zahl ein. Skalierungen müssen größer als null sein." }
+        } catch { editor.problem = tr("Gib eine gültige Zahl ein. Skalierungen müssen größer als null sein.") }
     }
 
     func openEditorGizmo(_ gizmo: EditingGizmo) async {
@@ -172,7 +172,7 @@ extension Workspace {
                 editor.keepLower = true
                 editor.cutAsParts = false
                 let plane = try await engine.cutPlane()
-                guard plane.valid, let z = plane.z else { throw EngineError.core("Kein schneidbares Objekt ausgewählt.") }
+                guard plane.valid, let z = plane.z else { throw EngineError.core(tr("Kein schneidbares Objekt ausgewählt.")) }
                 editor.cutPlane = plane
                 editor.cutHeight = Self.editNumber(z)
             }
@@ -199,7 +199,7 @@ extension Workspace {
         guard let z = Double(editor.cutHeight.replacingOccurrences(of: ",", with: ".")), z.isFinite,
               let plane = editor.cutPlane, let minimum = plane.minZ, let maximum = plane.maxZ,
               minimum < z, z < maximum else {
-            editor.problem = "Gib eine Schnitthöhe zwischen Unter- und Oberkante ein."
+            editor.problem = tr("Gib eine Schnitthöhe zwischen Unter- und Oberkante ein.")
             return
         }
         let options = (editor.keepUpper, editor.keepLower, editor.cutAsParts)
@@ -219,22 +219,27 @@ extension Workspace {
         do {
             for url in urls { copies.append(try await Self.localCopy(of: url)) }
         } catch {
-            problem = "Die Datei konnte nicht gelesen werden: \(error.localizedDescription)"
+            problem = tr("Die Datei konnte nicht gelesen werden: \(error.localizedDescription)")
             return
         }
         let files = copies
         if await editProject({ try await $0.importModels(files) }) {
             area = .edit
         } else if editor.problem == nil {
-            problem = "Das Hinzufügen wurde abgebrochen."
+            problem = tr("Das Hinzufügen wurde abgebrochen.")
         }
     }
 
-    /// Writes the project as 3MF and hands it to the share sheet.
+    /// Asks for a name, then writes the project as 3MF and hands it to the share sheet.
     func saveProject() async {
+        guard editingAvailable else { return }
+        await dialogs.untilNoSheet()
+        namingFile = .project
+    }
+
+    func saveProject(named name: String) async {
         guard editingAvailable, let engine else { return }
-        let name = (project?.project ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "-")
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent((name.isEmpty ? "Projekt" : name) + ".3mf")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".3mf")
         if await editProject(changed: false, { try await $0.save(to: file) }), engine === self.engine {
             shareURL = file
             await dialogs.untilNoSheet()
@@ -243,7 +248,8 @@ extension Workspace {
     }
 
     static func editNumber(_ value: Double) -> String {
-        String(format: "%.4f", value)
+        // As short as possible: 115.4 instead of 115.4000.
+        value.formatted(.number.locale(AppLanguage.current.locale).grouping(.never).precision(.fractionLength(0...4)))
     }
 }
 #endif

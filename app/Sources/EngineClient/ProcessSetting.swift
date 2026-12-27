@@ -64,17 +64,34 @@ public struct ProcessSetting: Identifiable, Sendable {
         }
     }
 
+    /// "mm o. %" describes what may be entered. A number without % is in the first unit.
+    public var unit: String {
+        definition.type == .percent || definition.type == .percents ? "%"
+            : definition.sidetext.components(separatedBy: " ").first ?? definition.sidetext
+    }
+
     public var display: String {
-        if let boolean { return boolean ? "An" : "Aus" }
+        if let boolean { return boolean ? tr("An") : tr("Aus") }
         if let scalar {
             if let choice = choices.first(where: { $0.id == scalar }) { return choice.label }
-            guard definition.type.isNumeric else { return scalar.isEmpty ? "Leer" : scalar }
-            let number = scalar.replacingOccurrences(of: ".", with: ",")
-            let unit = definition.type == .percent ? "%" : definition.sidetext
-            return number.hasSuffix("%") || unit.isEmpty ? number : "\(number) \(unit)"
+            guard definition.type.isNumeric else { return scalar.isEmpty ? tr("Leer") : scalar }
+            return number(scalar)
         }
-        if case .vector(let values) = value { return "\(values.count) Werte" }
-        return "Kein Wert"
+        if case .vector(let values) = value {
+            // One value per nozzle and speed. Usually they are all the same.
+            guard let first = values.first else { return tr("Leer") }
+            if Set(values).count == 1 {
+                if definition.type == .bools { return ["1", "true"].contains(first) ? tr("An") : tr("Aus") }
+                if definition.type.isNumeric, choices.isEmpty { return number(first) }
+            }
+            return values.count == 1 ? first : tr("\(values.count) Werte")
+        }
+        return tr("Kein Wert")
+    }
+
+    private func number(_ text: String) -> String {
+        let number = text.replacingOccurrences(of: ".", with: AppLanguage.current.decimalSeparator)
+        return Double(text) == nil || unit.isEmpty ? number : "\(number) \(unit)"
     }
 }
 

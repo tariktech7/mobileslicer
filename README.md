@@ -8,7 +8,7 @@
 
 MobileSlicer öffnet STL- und 3MF-Dateien, bearbeitet sie und macht daraus eine fertige Druckdatei, alles auf dem Gerät. Im Inneren arbeitet die Engine von [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer).
 
-*A 3D printing slicer for iPhone and iPad, built on the OrcaSlicer engine. Test version, German interface.*
+*A 3D printing slicer for iPhone and iPad, built on the OrcaSlicer engine. Test version, in English and German.*
 
 | Modell | Druckwege | Schicht für Schicht |
 |:---:|:---:|:---:|
@@ -33,20 +33,24 @@ Die App-Datei gibt es auch einzeln unter [Releases](https://github.com/tariktech
 
 **Bearbeiten.** Bewegen, drehen, skalieren, schneiden, auf eine Fläche legen, anordnen und mehrere Platten nutzen. Farbe, Stützen und Naht lassen sich direkt auf das Modell malen.
 
-**Einstellen.** Die Profile und Einstellungen von OrcaSlicer, sortiert wie am PC. Wände, Schichthöhe und Füllung liegen zusätzlich unter „Häufig“.
+**Einstellen.** Die Profile und Einstellungen von OrcaSlicer, sortiert wie am PC. Wände, Schichthöhe und Füllung liegen zusätzlich unter „Favorites“ (Deutsch: „Häufig“).
 
 **Prüfen.** Druckwege nach Linientyp, Tempo oder Filament ansehen und mit dem Regler durch die Schichten gehen.
 
 **Abgleichen.** Filamente im AMS und die Düsen eines Bambu-Lab-Druckers im Heimnetz auslesen und ins Projekt übernehmen. Getestet bisher nur mit dem H2D.
 
+**Senden.** Die fertige Druckdatei per WLAN auf den Speicher eines Bambu-Lab-Druckers laden, ohne LAN-only-Modus. Ganz neu und bisher kaum erprobt.
+
 **Kalibrieren.** Testdrucke unter anderem für Temperatur, Fluss, Pressure Advance und Rückzug.
+
+**Sprache.** Englisch ist voreingestellt, Deutsch wählst du unter Projekte über das Zahnrad.
 
 ## Stand
 
 > [!WARNING]
 > MobileSlicer ist eine frühe Testversion. Sieh dir jede Druckdatei vor dem Start in der Vorschau an und bleib beim ersten Druck dabei.
 
-- **Direkt an den Drucker senden** geht noch nicht. Die Druckdatei wird geteilt oder gespeichert.
+- **Der Druckstart** geht noch nicht aus der App heraus. Sie lädt die Datei auf den Drucker, gestartet wird in Bambu Handy oder am Display.
 - **STEP-Dateien** lassen sich noch nicht öffnen.
 - **iOS 17** ist ungetestet, vermutlich braucht die App iOS 18 oder neuer.
 

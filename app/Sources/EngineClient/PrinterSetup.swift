@@ -26,7 +26,7 @@ public enum PrinterSetupError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .unknownModel(let model): "Für \(model) gibt es kein Druckerprofil."
+        case .unknownModel(let model): tr("Für \(model) gibt es kein Druckerprofil.")
         case .failed(let model): "\(model) konnte nicht eingerichtet werden."
         }
     }

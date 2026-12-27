@@ -5,27 +5,27 @@ import EngineClient
 extension CalibrationKind {
     var title: String {
         switch self {
-        case .temperature: "Temperatur"
-        case .flow: "Flussrate"
+        case .temperature: tr("Temperatur")
+        case .flow: tr("Flussrate")
         case .pressureAdvance: "Pressure Advance"
-        case .volumetricSpeed: "Maximaler Volumenstrom"
-        case .retraction: "Rückzug"
-        case .cornering: "Kurvenverhalten"
-        case .vfa: "Feine Streifen (VFA)"
-        case .shapingFrequency: "Input Shaping: Frequenz"
-        case .shapingDamping: "Input Shaping: Dämpfung"
+        case .volumetricSpeed: tr("Maximaler Volumenstrom")
+        case .retraction: tr("Rückzug")
+        case .cornering: tr("Kurvenverhalten")
+        case .vfa: tr("Feine Streifen (VFA)")
+        case .shapingFrequency: tr("Input Shaping: Frequenz")
+        case .shapingDamping: tr("Input Shaping: Dämpfung")
         }
     }
     var purpose: String {
         switch self {
-        case .temperature: "Turm mit mehreren Temperaturen, zeigt die beste Düsentemperatur."
-        case .flow: "Testflächen für die richtige Materialmenge."
-        case .pressureAdvance: "Saubere Ecken und gleichmäßige Linien."
-        case .volumetricSpeed: "Wie viel Filament die Düse höchstens schafft."
-        case .retraction: "Gegen Fäden zwischen Teilen."
-        case .cornering: "Schärfe von Ecken bei hohem Tempo."
-        case .vfa: "Tempo finden, bei dem keine feinen Streifen entstehen."
-        case .shapingFrequency, .shapingDamping: "Gegen Schwingungen an Kanten."
+        case .temperature: tr("Turm mit mehreren Temperaturen, zeigt die beste Düsentemperatur.")
+        case .flow: tr("Testflächen für die richtige Materialmenge.")
+        case .pressureAdvance: tr("Saubere Ecken und gleichmäßige Linien.")
+        case .volumetricSpeed: tr("Wie viel Filament die Düse höchstens schafft.")
+        case .retraction: tr("Gegen Fäden zwischen Teilen.")
+        case .cornering: tr("Schärfe von Ecken bei hohem Tempo.")
+        case .vfa: tr("Tempo finden, bei dem keine feinen Streifen entstehen.")
+        case .shapingFrequency, .shapingDamping: tr("Gegen Schwingungen an Kanten.")
         }
     }
 }
@@ -73,9 +73,9 @@ struct CalibrationList: View {
                     }
                 }
             } footer: {
-                Text("Der Test ersetzt das offene Projekt und nutzt den gewählten Drucker, das Filament und den Prozess.")
+                Text(tr("Der Test ersetzt das offene Projekt und nutzt den gewählten Drucker, das Filament und den Prozess."))
             }
-        }.disabled(!model.editingAvailable)
+        }.listColors().disabled(!model.editingAvailable)
     }
 }
 
@@ -99,24 +99,26 @@ private struct CalibrationFormView: View {
                     ForEach(form.fields.indices, id: \.self) { index in row(form.fields[index], previous: index > 0 ? form.fields[index - 1] : nil) }
                 }
                 Section {
-                    Button("Test erstellen") {
+                    Button {
                         if model.project?.objects.isEmpty == false { confirming = true } else { create() }
-                    }.frame(maxWidth: .infinity, minHeight: 44).disabled(updating || !model.editingAvailable)
-                }
+                    } label: { Text(tr("Test erstellen")).font(.headline).frame(maxWidth: .infinity, minHeight: 38) }
+                        .prominentButton().disabled(updating || !model.editingAvailable)
+                }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             } else if let loadError {
                 Section {
                     Label(loadError, systemImage: "exclamationmark.circle").font(.subheadline)
-                    Button("Erneut versuchen") { Task { await load() } }.frame(minHeight: 44)
+                    Button(tr("Erneut versuchen")) { Task { await load() } }.frame(minHeight: 44)
                 }
             } else { ProgressView().frame(maxWidth: .infinity) }
         }
+        .listColors()
         .navigationTitle(kind.title).navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .confirmationDialog("Offenes Projekt ersetzen?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Ersetzen", role: .destructive) { create() }
+        .confirmationDialog(tr("Offenes Projekt ersetzen?"), isPresented: $confirming, titleVisibility: .visible) {
+            Button(tr("Ersetzen"), role: .destructive) { create() }
                 .disabled(!model.editingAvailable || updating)
         } message: {
-            Text("Nicht gesicherte Änderungen am offenen Projekt gehen verloren. Sichern kannst du es unter Mehr.")
+            Text(tr("Nicht gesicherte Änderungen am offenen Projekt gehen verloren. Sichern kannst du es unter Mehr."))
         }
     }
 
@@ -129,21 +131,26 @@ private struct CalibrationFormView: View {
             Group {
                 switch field.kind {
                 case "radio":
-                    Picker(label, selection: Binding(get: { if case .integer(let x)? = values[key] { x } else { 0 } },
-                                                     set: { values[key] = .integer($0); refresh() })) {
-                        let options = field.options ?? []
-                        ForEach(options.indices, id: \.self) { Text(options[$0]).tag($0) }
+                    HStack {
+                        Text(label).accessibilityHidden(true)
+                        Spacer(minLength: 8)
+                        Picker(label, selection: Binding(get: { if case .integer(let x)? = values[key] { x } else { 0 } },
+                                                         set: { values[key] = .integer($0); refresh() })) {
+                            let options = field.options ?? []
+                            ForEach(options.indices, id: \.self) { Text(options[$0]).tag($0) }
+                        }.labelsHidden().lineLimit(1).fixedSize(horizontal: false, vertical: true).padding(.trailing, -12)
                     }
                 case "check":
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Toggle(label, isOn: Binding(get: { values[key] == .bool(true) }, set: { values[key] = .bool($0) }))
                         if let tip = field.tooltip, !tip.isEmpty { Text(tip).font(.footnote).foregroundStyle(.secondary) }
                     }
                 default:
                     HStack {
                         Text(label)
-                        TextField(label, text: Binding(get: { if case .string(let x)? = values[key] { x } else { "" } },
-                                                       set: { values[key] = .string($0.replacingOccurrences(of: ",", with: isList(key) ? "," : ".")) }))
+                        TextField(label, text: Binding(get: { shown(key) },
+                                                       set: { values[key] = .string($0.replacingOccurrences(of: ",", with: isList(key) ? "," : ".")) }),
+                                  prompt: Text("optional"))
                             .multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation)
                         if let unit = field.unit, !unit.isEmpty { Text(unit).foregroundStyle(.secondary) }
                     }
@@ -155,12 +162,28 @@ private struct CalibrationFormView: View {
     /// Accelerations and speeds are comma separated lists, everything else a single number.
     private func isList(_ key: String) -> Bool { key == "accels" || key == "speeds" }
 
+    private func shown(_ key: String) -> String {
+        guard case .string(let text)? = values[key] else { return "" }
+        return isList(key) ? text : text.replacingOccurrences(of: ".", with: AppLanguage.current.decimalSeparator)
+    }
+
+    /// "1.000" from Orca means one, a German reader takes it for a thousand.
+    private func tidy(_ values: [String: JSONValue]) -> [String: JSONValue] {
+        var result = values
+        for case (let key, .string(var text)) in values where !isList(key) && text.contains(".") && Double(text) != nil {
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+            result[key] = .string(text)
+        }
+        return result
+    }
+
     /// The desktop puts two inputs behind one label, the second one arrives without a label.
     private func title(_ field: CalibrationForm.Field, previous: CalibrationForm.Field?) -> String {
         let trim = CharacterSet(charactersIn: ": ")
         let own = field.label.trimmingCharacters(in: trim)
         if !own.isEmpty { return own }
-        return (previous?.label.trimmingCharacters(in: trim)).map { "\($0), zweiter Wert" } ?? "Wert"
+        return (previous?.label.trimmingCharacters(in: trim)).map { tr("\($0), zweiter Wert") } ?? tr("Wert")
     }
 
     private func load() async {
@@ -168,7 +191,7 @@ private struct CalibrationFormView: View {
         loadError = nil
         do {
             let loaded = try await engine.calibrationForm(kind)
-            values = loaded.initialValues
+            values = tidy(loaded.initialValues)
             form = loaded
             await update()
         } catch is CancellationError { return }
@@ -182,7 +205,7 @@ private struct CalibrationFormView: View {
         guard model.editingAvailable, !updating else { return }
         Task {
             if await model.runCalibration(kind, values: values) { finished() }
-            else if model.editor.problem == nil { model.editor.problem = "Orca hat diese Werte nicht angenommen." }
+            else if model.editor.problem == nil { model.editor.problem = tr("Orca hat diese Werte nicht angenommen.") }
         }
     }
 
@@ -198,7 +221,7 @@ private struct CalibrationFormView: View {
         do {
             let result = try await engine.updateCalibration(kind, values: values)
             guard gen == updateGeneration else { return }
-            values = result.values
+            values = tidy(result.values)
             enabled = result.enabled
         } catch is CancellationError { return }
         catch {

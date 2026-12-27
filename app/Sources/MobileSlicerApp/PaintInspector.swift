@@ -4,7 +4,7 @@ import EngineClient
 
 extension PaintKind {
     var title: String {
-        switch self { case .color: "Farbe"; case .support: "Stützen"; case .seam: "Naht"; case .fuzzy: "Raue Oberfläche" }
+        switch self { case .color: tr("Farbe"); case .support: tr("Stützen"); case .seam: tr("Naht"); case .fuzzy: tr("Raue Oberfläche") }
     }
     var symbol: String {
         switch self { case .color: "paintbrush"; case .support: "square.stack.3d.up"; case .seam: "line.diagonal"; case .fuzzy: "circle.dotted" }
@@ -12,9 +12,9 @@ extension PaintKind {
     /// Label and the core's stroke mode.
     var modes: [(String, Int)] {
         switch self {
-        case .color: [("Malen", 0), ("Radieren", 2)]
-        case .support, .seam: [("Erzwingen", 0), ("Verhindern", 1), ("Radieren", 2)]
-        case .fuzzy: [("Malen", 0), ("Radieren", 1)]
+        case .color: [(tr("Malen"), 0), (tr("Radieren"), 2)]
+        case .support, .seam: [(tr("Erzwingen"), 0), (tr("Verhindern"), 1), (tr("Radieren"), 2)]
+        case .fuzzy: [(tr("Malen"), 0), (tr("Radieren"), 1)]
         }
     }
 }
@@ -22,8 +22,8 @@ extension PaintKind {
 extension PaintTool {
     var title: String {
         switch self {
-        case .circle: "Kreis"; case .sphere: "Kugel"; case .pointer: "Dreieck"; case .fill, .smartFill: "Füllen"
-        case .height: "Höhenbereich"; case .gapFill: "Lücken"
+        case .circle: tr("Kreis"); case .sphere: tr("Kugel"); case .pointer: tr("Dreieck"); case .fill, .smartFill: tr("Füllen")
+        case .height: tr("Höhenbereich"); case .gapFill: tr("Lücken")
         }
     }
 }
@@ -41,7 +41,7 @@ extension Workspace {
         do {
             let state = try await engine.paintState()
             guard editor.gizmo == kind.gizmo else { return }
-            guard state.object >= 0 else { throw EngineError.core("Dieses Objekt lässt sich nicht bemalen.") }
+            guard state.object >= 0 else { throw EngineError.core(tr("Dieses Objekt lässt sich nicht bemalen.")) }
             editor.paint = state
             editor.paintKind = kind
         } catch {
@@ -85,52 +85,57 @@ struct PaintInspector: View {
     let kind: PaintKind
     let state: PaintState
     @State private var eraseAll = false
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let tool = PaintTool(rawValue: state.tool) ?? .circle
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("\(kind.title) malen").font(.headline)
+                Text(tr("\(kind.title) malen")).font(.headline)
                 Spacer()
-                Button("Alles entfernen", role: .destructive) { eraseAll = true }.frame(minHeight: 44)
-                Button("Fertig") { Task { await model.closeEditorGizmo() } }
-                    .buttonStyle(.borderedProminent).frame(minHeight: 44)
+                Button(tr("Alles entfernen"), role: .destructive) { eraseAll = true }.foregroundStyle(.red).frame(minHeight: 44)
+                Button(tr("Fertig")) { Task { await model.closeEditorGizmo() } }
+                    .prominentButton().frame(minHeight: 44)
             }
             if kind == .color { filaments }
             if tool != .gapFill {
-                Picker("Wirkung", selection: Binding(get: { state.mode }, set: { send(.mode($0)) })) {
+                Picker(tr("Wirkung"), selection: Binding(get: { state.mode }, set: { send(.mode($0)) })) {
                     ForEach(kind.modes, id: \.1) { Text($0.0).tag($0.1) }
                 }.pickerStyle(.segmented).frame(minHeight: 44)
             }
-            Picker("Werkzeug", selection: Binding(get: { tool }, set: { send(.tool($0)) })) {
-                ForEach(kind.tools, id: \.self) { Text($0.title).tag($0) }
+            HStack {
+                Text(tr("Werkzeug")).font(.subheadline).accessibilityHidden(true)
+                Spacer(minLength: 8)
+                Picker(tr("Werkzeug"), selection: Binding(get: { tool }, set: { send(.tool($0)) })) {
+                    ForEach(kind.tools, id: \.self) { Text($0.title).tag($0) }
+                }.labelsHidden().padding(.trailing, -12)
             }.frame(minHeight: 44)
             switch tool {
             case .circle, .sphere:
-                PaintSlider(title: "Pinselgröße", unit: "mm", value: state.radius, range: 0.4...8) { v, done in send(.radius(v), done) }
-                Toggle("Nur senkrecht", isOn: Binding(get: { state.verticalOnly }, set: { send(.verticalOnly($0)) })).frame(minHeight: 44)
-                Toggle("Nur waagerecht", isOn: Binding(get: { state.horizontalOnly }, set: { send(.horizontalOnly($0)) })).frame(minHeight: 44)
+                PaintSlider(title: tr("Pinselgröße"), unit: "mm", value: state.radius, range: 0.4...8) { v, done in send(.radius(v), done) }
+                Toggle(tr("Nur senkrecht"), isOn: Binding(get: { state.verticalOnly }, set: { send(.verticalOnly($0)) })).frame(minHeight: 44)
+                Toggle(tr("Nur waagerecht"), isOn: Binding(get: { state.horizontalOnly }, set: { send(.horizontalOnly($0)) })).frame(minHeight: 44)
             case .fill, .smartFill:
-                PaintSlider(title: "Kantenwinkel", unit: "°", value: state.smartFillAngle, range: 0...90) { v, done in send(.fillAngle(v), done) }
+                PaintSlider(title: tr("Kantenwinkel"), unit: "°", value: state.smartFillAngle, range: 0...90) { v, done in send(.fillAngle(v), done) }
             case .height:
-                PaintSlider(title: "Höhe", unit: "mm", value: state.height, range: 0.1...8) { v, done in send(.height(v), done) }
+                PaintSlider(title: tr("Höhe"), unit: "mm", value: state.height, range: 0.1...8) { v, done in send(.height(v), done) }
             case .gapFill:
-                PaintSlider(title: "Größte Lücke", unit: "mm²", value: state.gapArea, range: 0...5) { v, done in send(.gapArea(v), done) }
-                Button("Lücken füllen") { Task { await model.paintCommand(edits: true) { try await $0.fillPaintGaps() } } }
+                PaintSlider(title: tr("Größte Lücke"), unit: "mm²", value: state.gapArea, range: 0...5) { v, done in send(.gapArea(v), done) }
+                Button(tr("Lücken füllen")) { Task { await model.paintCommand(edits: true) { try await $0.fillPaintGaps() } } }
                     .buttonStyle(.bordered).frame(minHeight: 44)
             case .pointer: EmptyView()
             }
             if kind == .support {
-                PaintSlider(title: "Überhänge hervorheben", unit: "°", value: state.highlightAngle, range: 0...90) { v, done in send(.highlight(v), done) }
-                Toggle("Nur auf hervorgehobenen Überhängen", isOn: Binding(get: { state.overhangsOnly }, set: { send(.overhangsOnly($0)) }))
+                PaintSlider(title: tr("Überhänge hervorheben"), unit: "°", value: state.highlightAngle, range: 0...90) { v, done in send(.highlight(v), done) }
+                Toggle(tr("Nur auf hervorgehobenen Überhängen"), isOn: Binding(get: { state.overhangsOnly }, set: { send(.overhangsOnly($0)) }))
                     .frame(minHeight: 44).disabled(state.highlightAngle <= 0)
             }
-            Text("Auf dem Modell malst du, daneben drehst du die Ansicht. Zwei Finger verschieben und zoomen.")
+            Text(tr("Auf dem Modell malst du, daneben drehst du die Ansicht. Zwei Finger verschieben und zoomen."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         .disabled(model.editor.busy)
-        .confirmationDialog("Alles Gemalte entfernen?", isPresented: $eraseAll, titleVisibility: .visible) {
-            Button("Entfernen", role: .destructive) {
+        .confirmationDialog(tr("Alles Gemalte entfernen?"), isPresented: $eraseAll, titleVisibility: .visible) {
+            Button(tr("Entfernen"), role: .destructive) {
                 Task { await model.paintCommand(edits: true) { try await $0.erasePaint() } }
             }
         }
@@ -148,7 +153,7 @@ struct PaintInspector: View {
                             Text("\(index + 1)").font(.subheadline.weight(selected ? .bold : .regular))
                         }
                         .padding(.horizontal, 10).frame(minHeight: 44)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.accentColor : .clear, lineWidth: 2))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Palette(scheme: scheme).accent : .clear, lineWidth: 2))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Filament \(index + 1)")
@@ -157,7 +162,7 @@ struct PaintInspector: View {
             }.padding(2)
         }
         if state.colors.count < 2 {
-            Text("Lege unter Mehr, Filamente einen zweiten Platz an, um mehrfarbig zu malen.")
+            Text(tr("Lege unter Mehr, Filamente einen zweiten Platz an, um mehrfarbig zu malen."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -185,7 +190,7 @@ private struct PaintSlider: View {
             HStack {
                 Text(title)
                 Spacer()
-                Text("\(shown.formatted(.number.precision(.fractionLength(1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(shown.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(1)))) \(unit)").monospacedDigit().foregroundStyle(.secondary)
             }.font(.subheadline)
             Slider(value: Binding(get: { shown }, set: { draft = $0 }), in: range) { editing in
                 if !editing, let pending = draft {

@@ -40,19 +40,28 @@ struct PrinterReading: Codable, Equatable, Sendable {
     let bedTemperature, chamberTemperature: Double?
     var spools: [SyncSpool] { units.flatMap(\.spools) + external }
 
+    #if MS_SCREENS
+    init(time: Date, nozzles: [Nozzle], units: [AMS], external: [SyncSpool], status: String?, percent: Int?,
+         remainingMinutes: Int?, bedTemperature: Double?, chamberTemperature: Double?) {
+        self.time = time; self.nozzles = nozzles; self.units = units; self.external = external
+        self.status = status; self.percent = percent; self.remainingMinutes = remainingMinutes
+        self.bedTemperature = bedTemperature; self.chamberTemperature = chamberTemperature
+    }
+    #endif
+
     init(_ state: BambuState, time: Date = .now) {
         self.time = time
         var temps = state.nozzles.values.map { nozzle -> Nozzle in
             let material: String? = switch nozzle.material {
-            case .stainlessSteel: "Edelstahl"
-            case .hardenedSteel: "Gehärteter Stahl"
-            case .tungstenCarbide: "Wolframkarbid"
+            case .stainlessSteel: tr("Edelstahl")
+            case .hardenedSteel: tr("Gehärteter Stahl")
+            case .tungstenCarbide: tr("Wolframkarbid")
             case .other(let value): value
             case nil: nil as String?
             }
             let flow: String? = switch nozzle.flow {
             case .standard: "Standard"
-            case .high: "Hoher Durchfluss"
+            case .high: tr("Hoher Durchfluss")
             case .other(let value): value
             case nil: nil as String?
             }
@@ -71,29 +80,29 @@ struct PrinterReading: Codable, Equatable, Sendable {
                                      else { nil }
                 let active = globalID.map { state.activeTray == .ams($0) } ?? false
                 return Self.spool(tray, id: "ams-\(unit.id)-\(tray.id)",
-                                  title: "AMS \(unit.id) · Fach \(tray.id == Int.max ? tray.id : tray.id + 1)",
+                                  title: tr("AMS \(unit.id) · Fach \(tray.id == Int.max ? tray.id : tray.id + 1)"),
                                   nozzle: unit.nozzleID, active: active)
             }
             return AMS(id: unit.id, nozzle: unit.nozzleID, humidity: unit.humidityPercent, spools: spools)
         }
         if state.externalSpools.isEmpty {
             external = state.externalSpool.map { tray in
-                [Self.spool(tray, id: "external", title: "Externe Spule", nozzle: nil, active: state.activeTray == .external)]
+                [Self.spool(tray, id: "external", title: tr("Externe Spule"), nozzle: nil, active: state.activeTray == .external)]
             } ?? []
         } else {
             external = state.externalSpools.sorted { $0.key < $1.key }.map { nozzle, tray in
                 let active = state.activeTray == .external && state.activeNozzleID == nozzle
-                return Self.spool(tray, id: "external-\(nozzle)", title: "Externe Spule", nozzle: nozzle, active: active)
+                return Self.spool(tray, id: "external-\(nozzle)", title: tr("Externe Spule"), nozzle: nozzle, active: active)
             }
         }
         status = switch state.printStatus {
-        case .idle: "Bereit"
-        case .preparing: "Bereitet vor"
-        case .slicing: "Slicet"
-        case .running: "Druckt"
-        case .paused: "Pausiert"
-        case .finished: "Druck beendet"
-        case .failed: "Druckfehler"
+        case .idle: tr("Bereit")
+        case .preparing: tr("Bereitet vor")
+        case .slicing: tr("Slicet")
+        case .running: tr("Druckt")
+        case .paused: tr("Pausiert")
+        case .finished: tr("Druck beendet")
+        case .failed: tr("Druckfehler")
         case .unknown, nil: nil
         }
         percent = state.progressPercent
@@ -129,14 +138,14 @@ enum PrinterSyncIssue: LocalizedError, Sendable {
 
     var errorDescription: String? {
         switch self {
-        case .address: "Gib eine gültige IPv4- oder IPv6-Adresse ein."
-        case .serial: "Die Seriennummer darf nur aus Buchstaben und Ziffern bestehen."
-        case .code: "Gib den LAN-Zugangscode vom Druckerdisplay ein."
-        case .noStatus: "Der Drucker hat keinen Status gemeldet. Prüfe Seriennummer und Netzwerk."
-        case .missingCredentials: "Der Druckerzugang fehlt im Schlüsselbund. Füge den Drucker erneut hinzu."
-        case .storage: "Der Druckerzugang konnte nicht im iOS-Schlüsselbund gespeichert oder gelesen werden."
-        case .interrupted: "Die Verbindung wurde getrennt."
-        case .changedReading: "Die Filamentbelegung hat sich geändert. Prüfe den neuen Vorschlag."
+        case .address: tr("Gib eine gültige IPv4- oder IPv6-Adresse ein.")
+        case .serial: tr("Die Seriennummer darf nur aus Buchstaben und Ziffern bestehen.")
+        case .code: tr("Gib den LAN-Zugangscode vom Druckerdisplay ein.")
+        case .noStatus: tr("Der Drucker hat keinen Status gemeldet. Prüfe Seriennummer und Netzwerk.")
+        case .missingCredentials: tr("Der Druckerzugang fehlt im Schlüsselbund. Füge den Drucker erneut hinzu.")
+        case .storage: tr("Der Druckerzugang konnte nicht im iOS-Schlüsselbund gespeichert oder gelesen werden.")
+        case .interrupted: tr("Die Verbindung wurde getrennt.")
+        case .changedReading: tr("Die Filamentbelegung hat sich geändert. Prüfe den neuen Vorschlag.")
         }
     }
 
@@ -192,10 +201,10 @@ enum PrinterKeychain {
 
 func syncNozzleTitle(_ id: Int?) -> String {
     switch id {
-    case 0: "Düse rechts"
-    case 1: "Düse links"
-    case let id?: "Düse \(id)"
-    case nil: "Düse nicht zugeordnet"
+    case 0: tr("Düse rechts")
+    case 1: tr("Düse links")
+    case let id?: tr("Düse \(id)")
+    case nil: tr("Düse nicht zugeordnet")
     }
 }
 #endif

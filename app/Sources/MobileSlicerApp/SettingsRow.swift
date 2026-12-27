@@ -15,21 +15,24 @@ struct SettingsRow: View {
     let move: (Int) -> Void
     let change: (SettingValue) -> Void
 
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// Always one line per setting: long names wrap, the control keeps its place on the right.
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    label.fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    actions
-                }
+        Group {
+            if textSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 0) {
                     label
                     HStack { Spacer(minLength: 0); actions }
                 }
+            } else {
+                HStack(spacing: 8) {
+                    label.frame(maxWidth: .infinity, alignment: .leading)
+                    actions.layoutPriority(1)
+                }
             }
         }
-        .padding(.leading, 12).padding(.trailing, 4)
+        .padding(.leading, 14)
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
     }
@@ -41,48 +44,48 @@ struct SettingsRow: View {
                     Text(title).font(.subheadline.weight(.semibold))
                     if field.changed {
                         Image(systemName: "circle.fill").font(.system(size: 6))
-                            .foregroundStyle(colors.accent).accessibilityLabel("Geändert")
+                            .foregroundStyle(colors.accent).accessibilityLabel(tr("Geändert"))
                     }
                 }
                 if showPath { Text(field.entry.path).font(.footnote).foregroundStyle(colors.secondary) }
                 if let thickness {
                     let millimeters = thickness.formatted(.number.precision(.fractionLength(2))
-                        .locale(Locale(identifier: "de_DE")))
+                        .locale(AppLanguage.current.locale))
                     Text(millimeters + " mm nominal").font(.footnote).foregroundStyle(colors.secondary)
                 }
             }
             .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Erklärung und Wert öffnen")
+        .accessibilityHint(tr("Erklärung und Wert öffnen"))
     }
 
     private var actions: some View {
         HStack(spacing: 0) {
             if ordering {
-                iconButton("chevron.up", "Nach oben") { move(-1) }.disabled(!canMoveUp)
-                iconButton("chevron.down", "Nach unten") { move(1) }.disabled(!canMoveDown)
+                iconButton("chevron.up", tr("Nach oben")) { move(-1) }.disabled(!canMoveUp)
+                iconButton("chevron.down", tr("Nach unten")) { move(1) }.disabled(!canMoveDown)
             } else {
-                valueControl
+                MaxWidth(width: textSize.isAccessibilitySize ? .infinity : 150) { valueControl }
                     .disabled(!field.enabled || busy)
                     .opacity(field.enabled ? 1 : 0.55)
             }
             iconButton(favorite ? "star.fill" : "star",
-                       favorite ? "Aus Häufig entfernen" : "Zu Häufig hinzufügen", action: toggleFavorite)
+                       favorite ? tr("Aus Häufig entfernen") : tr("Zu Häufig hinzufügen"), action: toggleFavorite)
         }
     }
 
     @ViewBuilder private var valueControl: some View {
         if let current = field.boolean {
             Toggle(title, isOn: Binding(get: { current }, set: { change(.scalar($0 ? "1" : "0")) }))
-                .labelsHidden().frame(minHeight: 44)
+                .labelsHidden().padding(.trailing, 2).frame(minHeight: 44)
         } else if field.definition.type == .int, field.choices.isEmpty, let value = field.scalar.flatMap({ Int($0) }) {
             HStack(spacing: 0) {
-                iconButton("minus", "\(title) verringern") { change(.scalar(String(value - 1))) }
+                iconButton("minus", tr("\(title) verringern")) { change(.scalar(String(value - 1))) }
                     .disabled(value == Int.min || field.definition.min.map { Double(value) - 1 < $0 } == true)
                 Button(action: open) { Text(String(value)).monospacedDigit().frame(minWidth: 44, minHeight: 44) }
                     .buttonStyle(.plain).accessibilityLabel("\(title) \(value)")
-                iconButton("plus", "\(title) erhöhen") { change(.scalar(String(value + 1))) }
+                iconButton("plus", tr("\(title) erhöhen")) { change(.scalar(String(value + 1))) }
                     .disabled(value == Int.max || field.definition.max.map { Double(value) + 1 > $0 } == true)
             }
             .background(colors.control, in: RoundedRectangle(cornerRadius: 10))
@@ -111,6 +114,21 @@ struct SettingsRow: View {
         .buttonStyle(.plain)
         .foregroundStyle(icon == "star.fill" ? colors.accent : colors.secondary)
         .accessibilityLabel(label)
+    }
+}
+
+/// As wide as its content, but never wider than `width`.
+private struct MaxWidth: Layout {
+    let width: CGFloat
+
+    private func size(_ proposal: ProposedViewSize, _ subviews: Subviews) -> ProposedViewSize {
+        ProposedViewSize(width: min(width, proposal.width ?? width), height: proposal.height)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(size(proposal, subviews)) ?? .zero
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

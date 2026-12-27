@@ -18,40 +18,42 @@ struct PrinterAddSheet: View {
             Form {
                 Section("Bambu LAN") {
                     TextField("Name (optional)", text: $name)
-                    TextField("IP-Adresse", text: $address).keyboardType(.URL)
-                    TextField("Seriennummer", text: $serial).textInputAutocapitalization(.characters)
-                    SecureField("LAN-Zugangscode", text: $code)
-                    Text("Seriennummer und LAN-Zugangscode findest du am Drucker. Der Abgleich funktioniert im erreichbaren Heimnetz.")
+                    TextField(tr("IP-Adresse"), text: $address).keyboardType(.URL)
+                    TextField(tr("Seriennummer"), text: $serial).textInputAutocapitalization(.characters)
+                    SecureField(tr("LAN-Zugangscode"), text: $code)
+                    Text(tr("Seriennummer und LAN-Zugangscode findest du am Drucker. Der Abgleich funktioniert im erreichbaren Heimnetz."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }.autocorrectionDisabled().disabled(store.testing)
                 if let problem { Section { Label(problem, systemImage: "exclamationmark.circle") } }
                 Section {
-                    if store.testing { ProgressView("Verbindung wird geprüft …").frame(minHeight: 44) }
+                    if store.testing { ProgressView(tr("Verbindung wird geprüft …")).frame(minHeight: 44) }
                     else {
-                        Button("Verbindung testen und speichern") { test() }
+                        Button(tr("Verbindung testen und speichern")) { test() }
                             .frame(minHeight: 44).disabled(address.isEmpty || serial.isEmpty || code.isEmpty)
                     }
                 }
             }
-            .navigationTitle("Drucker hinzufügen")
+            .listColors()
+            .navigationTitle(tr("Drucker hinzufügen"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Abbrechen") { task?.cancel(); store.cancelTest(); dismiss() }
+                    CloseButton(tr("Abbrechen")) { task?.cancel(); store.cancelTest(); dismiss() }
                 }
             }
-            .alert("Druckerzertifikat prüfen", isPresented: Binding(
+            .alert(tr("Druckerzertifikat prüfen"), isPresented: Binding(
                 get: { store.certificate != nil },
                 // Only the buttons answer. Treating the closing alert as "no" could overrule "Fingerabdruck bestätigen".
                 set: { _ in }
             ), presenting: store.certificate) { _ in
-                Button("Ablehnen", role: .cancel) { store.answerCertificate(false) }
-                Button("Fingerabdruck bestätigen") { store.answerCertificate(true) }
+                Button(tr("Ablehnen"), role: .cancel) { store.answerCertificate(false) }
+                Button(tr("Fingerabdruck bestätigen")) { store.answerCertificate(true) }
             } message: { certificate in
-                Text("Bestätige diesen SHA-256-Fingerabdruck nur, wenn er zu deinem Drucker gehört.\n\n\(certificate.fingerprint.description)")
+                Text(tr("Bestätige diesen SHA-256-Fingerabdruck nur, wenn er zu deinem Drucker gehört.\n\n\(certificate.fingerprint.description)"))
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .sheetColors()
         .interactiveDismissDisabled(store.testing)
         .onDisappear { task?.cancel(); store.cancelTest(); code = "" }
     }
@@ -95,11 +97,11 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
             List {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.circle")
-                    Button("Erneut versuchen") { Task { await reload() } }.disabled(loading)
+                    Button(tr("Erneut versuchen")) { Task { await reload() } }.disabled(loading)
                 } else if loading {
-                    ProgressView("Wird geladen …")
+                    ProgressView(tr("Wird geladen …"))
                 } else if filtered.isEmpty {
-                    Text(query.isEmpty ? "Keine Einträge verfügbar." : "Keine Treffer für „\(query)“.")
+                    Text(query.isEmpty ? tr("Keine Einträge verfügbar.") : tr("Keine Treffer für „\(query)“."))
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(filtered) { item in
@@ -119,14 +121,16 @@ struct PrinterChoiceSheet<Item: Identifiable>: View {
                     }
                 }
             }
+            .listColors()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { CloseButton { dismiss() } }
             }
         }
         .task { await reload() }
+        .sheetColors()
     }
 
     private func reload() async {
@@ -155,7 +159,7 @@ struct PrinterModelSheet: View {
     let choose: @MainActor (String) -> Void
 
     var body: some View {
-        PrinterChoiceSheet(title: "Druckermodell", label: { (item: PrinterModelInfo) in item.model }, selected: selected,
+        PrinterChoiceSheet(title: tr("Druckermodell"), label: { (item: PrinterModelInfo) in item.model }, selected: selected,
                            load: { try await engine.printerModels() }, choose: { choose($0.model) })
     }
 }
@@ -167,7 +171,7 @@ struct PrinterPlateSheet: View {
     let printer: SyncPrinter
 
     var body: some View {
-        PrinterChoiceSheet(title: "Verbaute Druckplatte", label: { (item: SyncBedTypes.Choice) in item.label },
+        PrinterChoiceSheet(title: tr("Verbaute Druckplatte"), label: { (item: SyncBedTypes.Choice) in item.label },
                            selected: printer.bed?.id, load: {
             guard let labels = try await engine.schema()["curr_bed_type"]?.enumLabels, !labels.isEmpty else {
                 throw EngineError.invalidResponse

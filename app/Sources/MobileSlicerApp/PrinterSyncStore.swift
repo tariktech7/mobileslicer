@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import EngineClient
 import PrinterKit
+import UIKit
 
 @Observable @MainActor
 final class PrinterSyncStore {
@@ -17,6 +18,7 @@ final class PrinterSyncStore {
     private(set) var link: Link = .offline
     private(set) var connectionError: String?
     private(set) var testing = false
+    private(set) var sending = false
     private(set) var certificate: Certificate?
     private(set) var catalog: SyncProfileCatalog?
     private(set) var catalogError: String?
@@ -31,6 +33,8 @@ final class PrinterSyncStore {
     private var approval: CheckedContinuation<Bool, Never>?
     private var lastPersisted: Date?
     private var catalogRequest = UUID()
+    private var stopAfterSending = false
+    private var backgroundTime = UIBackgroundTaskIdentifier.invalid
 
     var selected: SyncPrinter? { printers.first { $0.id == selectedID } }
     var reading: PrinterReading? { selected?.reading }
@@ -43,9 +47,18 @@ final class PrinterSyncStore {
         } else { printers = [] }
         let saved = defaults.string(forKey: "printerSync.selected").flatMap(UUID.init(uuidString:))
         selectedID = printers.first { $0.id == saved }?.id ?? printers.first?.id
+        #if MS_SCREENS
+        printers = Screens.printers
+        selectedID = printers.first?.id
+        #endif
     }
 
     func setActive(_ enabled: Bool) {
+        if sending {
+            // Leaving the app must not cut off a running upload; iOS grants a little time to finish it.
+            stopAfterSending = !enabled
+            return
+        }
         guard active != enabled else { return }
         active = enabled
         if enabled { detectModels(); synchronize() }
@@ -108,7 +121,7 @@ final class PrinterSyncStore {
         } catch {
             guard catalogRequest == request, !Task.isCancelled else { return }
             catalog = nil
-            catalogError = "Die Filamentprofile konnten nicht abgeglichen werden. \(error.localizedDescription)"
+            catalogError = tr("Die Filamentprofile konnten nicht abgeglichen werden. \(error.localizedDescription)")
         }
     }
 
@@ -220,6 +233,16 @@ final class PrinterSyncStore {
         endConnection()
         guard active, !testing, let record = selected else { return }
         connectionError = nil
+        #if MS_SCREENS
+        link = Screens.has("offline") ? .offline : .online
+        connectionError = Screens.has("offline") ? PrinterConnectionError.unreachable.localizedDescription : nil
+        return
+        #else
+        startMonitor(record)
+        #endif
+    }
+
+    private func startMonitor(_ record: SyncPrinter) {
         link = .connecting
         let id = generation
         monitor = Task { [weak self] in
@@ -288,11 +311,12 @@ final class PrinterSyncStore {
         staleTimer = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
             guard !Task.isCancelled, let self, self.connection === session else { return }
+            if self.sending { self.watchStatus(session, timeout: timeout); return }
             // An idle printer may simply have nothing to report, so ask before giving up.
             if self.link == .online {
                 try? await session.requestStatus()
                 do { try await Task.sleep(for: .seconds(12)) } catch { return }
-                guard !Task.isCancelled, self.connection === session else { return }
+                guard !Task.isCancelled, self.connection === session, !self.sending else { return }
             }
             // MQTT can answer pings indefinitely without sending status.
             // Wake the monitor so it reconnects and requests a full report.
@@ -300,6 +324,53 @@ final class PrinterSyncStore {
             self.connectionError = PrinterSyncIssue.noStatus.errorDescription
             await session.disconnect()
         }
+    }
+
+    /// Puts a file on the printer's storage and returns the name it got there. Starts nothing.
+    func send(_ file: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+        guard !sending, !testing else { throw PrinterConnectionError.busy }
+        sending = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        backgroundTime = UIApplication.shared.beginBackgroundTask(withName: tr("Datei an den Drucker senden")) { [weak self] in
+            self?.endBackgroundTime()
+        }
+        defer {
+            sending = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            if stopAfterSending { stopAfterSending = false; setActive(false) }
+            else if let connection, link == .online { watchStatus(connection, timeout: .seconds(30)) }
+            endBackgroundTime()
+        }
+        #if MS_SCREENS
+        return try await Screens.send(file, progress: progress)
+        #else
+        return try await upload(file, progress: progress)
+        #endif
+    }
+
+    private func upload(_ file: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
+        if link != .online {
+            if link == .offline { synchronize() }
+            let deadline = ContinuousClock.now + .seconds(20)
+            while link != .online, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                if link == .offline, let connectionError { throw SendFailure(errorDescription: connectionError) }
+            }
+        }
+        guard link == .online, let connection else { throw PrinterConnectionError.unreachable }
+        let receipt = try await connection.upload(file: file) { state in
+            let fraction = state.totalBytes > 0 ? Double(state.bytesSent) / Double(state.totalBytes) : 0
+            Task { @MainActor in progress(fraction) }
+        }
+        return receipt.path
+    }
+
+    private struct SendFailure: LocalizedError { let errorDescription: String? }
+
+    private func endBackgroundTime() {
+        guard backgroundTime != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTime)
+        backgroundTime = .invalid
     }
 
     private func received(_ reading: PrinterReading, from id: UUID) {

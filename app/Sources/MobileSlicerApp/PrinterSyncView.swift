@@ -34,23 +34,23 @@ struct PrinterSyncView: View {
                             Text(error).font(.footnote).foregroundStyle(colors.secondary)
                         }
                         Button(action: openReview) {
-                            Label("Filamente vom Drucker übernehmen", systemImage: "square.and.arrow.down")
+                            Label(tr("Filamente vom Drucker übernehmen"), systemImage: "square.and.arrow.down")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton()
                         .disabled(engine == nil || reading.spools.isEmpty)
                         if engine == nil {
-                            Text("Engine nicht enthalten").font(.footnote).foregroundStyle(colors.secondary)
+                            Text(tr("Engine nicht enthalten")).font(.footnote).foregroundStyle(colors.secondary)
                         }
                     } else {
-                        Text(store.link == .connecting ? "Druckerstatus wird gelesen …" : "Noch kein Druckerstatus vorhanden.")
+                        Text(store.link == .connecting ? tr("Druckerstatus wird gelesen …") : tr("Noch kein Druckerstatus vorhanden."))
                             .foregroundStyle(colors.secondary)
                     }
                 } else {
-                    ContentUnavailableView("Kein Drucker hinzugefügt", systemImage: "printer",
-                                           description: Text("Füge deinen Bambu-Drucker für den lokalen Abgleich hinzu."))
+                    ContentUnavailableView(tr("Kein Drucker hinzugefügt"), systemImage: "printer",
+                                           description: Text(tr("Füge deinen Bambu-Drucker für den lokalen Abgleich hinzu.")))
                     VStack(spacing: 0) {
-                        hardwareRow("Druckermodell zum Slicen", value: profileModel ?? "Nicht angegeben", panel: .model)
+                        hardwareRow(tr("Druckermodell zum Slicen"), value: profileModel ?? tr("Nicht angegeben"), panel: .model)
                     }.settingsCard(colors)
                 }
             }
@@ -65,13 +65,13 @@ struct PrinterSyncView: View {
                 if let engine {
                     PrinterModelSheet(engine: engine, selected: store.selected?.model ?? profileModel, choose: chooseModel)
                 } else {
-                    unavailableSheet("Druckermodell", text: "Die Engine ist noch nicht gestartet.")
+                    unavailableSheet(tr("Druckermodell"), text: tr("Die Engine ist noch nicht gestartet."))
                 }
             case .bed:
                 if let engine, let printer = store.selected {
                     PrinterPlateSheet(store: store, engine: engine, printer: printer)
                 } else {
-                    unavailableSheet("Verbaute Druckplatte", text: "Wähle zuerst einen Drucker aus.")
+                    unavailableSheet(tr("Verbaute Druckplatte"), text: tr("Wähle zuerst einen Drucker aus."))
                 }
             }
         }
@@ -81,7 +81,7 @@ struct PrinterSyncView: View {
         NavigationStack {
             ContentUnavailableView(title, systemImage: "exclamationmark.circle", description: Text(text))
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Schließen") { panel = nil } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { CloseButton { panel = nil } } }
         }
     }
 
@@ -99,12 +99,12 @@ struct PrinterSyncView: View {
                     Label(printer.name, systemImage: "printer")
                         .font(.headline).frame(minHeight: 44).lineLimit(1)
                 }
-                .accessibilityLabel("Drucker auswählen")
+                .accessibilityLabel(tr("Drucker auswählen"))
                 .disabled(store.testing)
             }
             Spacer(minLength: 0)
             Button { panel = .add } label: {
-                Label("Hinzufügen", systemImage: "plus").frame(minHeight: 44)
+                Label(tr("Hinzufügen"), systemImage: "plus").frame(minHeight: 44)
             }.disabled(store.testing)
         }
     }
@@ -116,17 +116,17 @@ struct PrinterSyncView: View {
                 case .online:
                     Label("Online", systemImage: "checkmark.circle.fill").foregroundStyle(colors.accent)
                 case .connecting:
-                    ProgressView("Verbindet …")
+                    ProgressView(tr("Verbindet …"))
                 case .offline:
                     Label("Offline", systemImage: "wifi.slash").foregroundStyle(colors.secondary)
                 }
                 Spacer(minLength: 0)
                 Button { store.synchronize() } label: {
-                    Label("Synchronisieren", systemImage: "arrow.clockwise").frame(minHeight: 44)
+                    Label(tr("Synchronisieren"), systemImage: "arrow.clockwise").frame(minHeight: 44)
                 }.disabled(store.testing)
             }
             if let time = printer.reading?.time {
-                Text("Zuletzt synchronisiert: \(time.formatted(date: .abbreviated, time: .shortened))")
+                Text(tr("Zuletzt synchronisiert: \(time.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: AppLanguage.current.locale)))"))
             }
             if let error = store.connectionError {
                 Label(error, systemImage: "exclamationmark.circle")
@@ -139,19 +139,19 @@ struct PrinterSyncView: View {
 
     private func installed(_ printer: SyncPrinter) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Im Drucker verbaut").font(.headline).padding(.horizontal, 14).padding(.vertical, 12)
+            Text(tr("Im Drucker verbaut")).font(.headline).padding(.horizontal, 14).padding(.vertical, 12)
             Divider()
-            hardwareRow("Druckermodell", value: printer.modelLabel ?? "Nicht angegeben", panel: .model)
+            hardwareRow(tr("Druckermodell"), value: printer.modelLabel ?? tr("Nicht angegeben"), panel: .model)
             Divider()
-            hardwareRow("Druckplatte", value: printer.bed?.label ?? "Nicht angegeben", panel: .bed)
+            hardwareRow(tr("Druckplatte"), value: printer.bed?.label ?? tr("Nicht angegeben"), panel: .bed)
             if let nozzles = printer.reading?.nozzles, !nozzles.isEmpty {
                 ForEach(nozzles) { nozzle in
                     Divider()
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(syncNozzleTitle(nozzle.id)).font(.subheadline.weight(.semibold))
                         Text(nozzleDescription(nozzle)).font(.footnote).foregroundStyle(colors.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 6)
                 }
             }
         }
@@ -168,33 +168,33 @@ struct PrinterSyncView: View {
                 Spacer(minLength: 0)
                 if engine != nil { Image(systemName: "chevron.right").font(.footnote) }
             }
-            .frame(minHeight: 44).padding(.horizontal, 14).padding(.vertical, 4).contentShape(Rectangle())
+            .frame(minHeight: 44).padding(.horizontal, 14).padding(.vertical, 6).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(engine == nil || settingUp)
     }
 
     private func nozzleDescription(_ nozzle: PrinterReading.Nozzle) -> String {
-        let diameter = nozzle.diameter.map { $0.formatted(.number.precision(.fractionLength(1...2))) + " mm" }
-        let temperature = nozzle.current.map { $0.formatted(.number.precision(.fractionLength(0))) + " °C" }
-        let target = nozzle.target.map { "Ziel " + $0.formatted(.number.precision(.fractionLength(0))) + " °C" }
+        let diameter = nozzle.diameter.map { $0.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(1...2))) + " mm" }
+        let temperature = nozzle.current.map { $0.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0))) + " °C" }
+        let target = nozzle.target.flatMap { $0 > 0 ? $0 : nil }.map { tr("Ziel ") + $0.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0))) + " °C" }
         let parts = [diameter, nozzle.material, nozzle.flow, temperature, target].compactMap { $0 }
-        return parts.isEmpty ? "Keine Angaben" : parts.joined(separator: " · ")
+        return parts.isEmpty ? tr("Keine Angaben") : parts.joined(separator: " · ")
     }
 
     @ViewBuilder private func telemetry(_ reading: PrinterReading) -> some View {
         if reading.status != nil || reading.bedTemperature != nil || reading.chamberTemperature != nil {
             VStack(alignment: .leading, spacing: 8) {
                 if let status = reading.status { Text(status).font(.headline) }
-                if let percent = reading.percent, (0...100).contains(percent), reading.status == "Druckt" || reading.status == "Pausiert" {
+                if let percent = reading.percent, (0...100).contains(percent), reading.status == tr("Druckt") || reading.status == tr("Pausiert") {
                     ProgressView(value: Double(percent), total: 100) { Text("\(percent) %") }
                 }
-                if let remaining = reading.remainingMinutes, reading.status == "Druckt" || reading.status == "Pausiert" {
-                    Text("Restzeit \(remaining) Min.").font(.subheadline)
+                if let remaining = reading.remainingMinutes, reading.status == tr("Druckt") || reading.status == tr("Pausiert") {
+                    Text(tr("Restzeit \(remaining) Min.")).font(.subheadline)
                 }
                 HStack {
-                    if let value = reading.bedTemperature { Text("Bett \(value.formatted(.number.precision(.fractionLength(0)))) °C") }
-                    if let value = reading.chamberTemperature { Text("Kammer \(value.formatted(.number.precision(.fractionLength(0)))) °C") }
+                    if let value = reading.bedTemperature { Text(tr("Bett \(value.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0)))) °C")) }
+                    if let value = reading.chamberTemperature { Text(tr("Kammer \(value.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(0)))) °C")) }
                 }.font(.footnote).foregroundStyle(colors.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
@@ -207,7 +207,7 @@ struct PrinterSyncView: View {
             (lhs ?? Int.max) < (rhs ?? Int.max)
         }
         if !ids.isEmpty {
-            Text("Filamente").font(.headline)
+            Text(tr("Filamente")).font(.headline)
             ForEach(ids, id: \.self) { id in
                 VStack(alignment: .leading, spacing: 10) {
                     Text(syncNozzleTitle(id)).font(.subheadline.weight(.semibold)).foregroundStyle(colors.secondary)
@@ -215,7 +215,7 @@ struct PrinterSyncView: View {
                         HStack {
                             Text("AMS \(unit.id)").font(.headline)
                             Spacer()
-                            Text(unit.humidity.map { "\($0) % Feuchte" } ?? "Feuchte unbekannt").font(.footnote)
+                            Text(unit.humidity.map { tr("\($0) % Feuchte") } ?? tr("Feuchte unbekannt")).font(.footnote)
                         }.padding(.horizontal, 4)
                         spoolGrid(unit.spools)
                     }
@@ -228,30 +228,41 @@ struct PrinterSyncView: View {
     private func spoolGrid(_ spools: [SyncSpool]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 135), spacing: 8)], spacing: 8) {
             ForEach(spools) { spool in
+                // Every card has the same four lines, so that all cards of a grid are equally high.
                 VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         SyncSwatch(color: spool.occupancy == .empty ? nil : spool.color)
-                        Text(spool.occupancy == .empty ? "Leer" : spool.material ?? "Material unbekannt")
+                        Text(spool.occupancy == .empty ? tr("Leer") : spool.material ?? tr("Unbekannt"))
                             .font(.subheadline.weight(.semibold))
-                    }
-                    Text(spool.title).font(.footnote)
-                    if spool.active { Label("Aktiv", systemImage: "checkmark").font(.footnote).foregroundStyle(colors.accent) }
-                    if spool.occupancy != .empty {
-                        if let id = spool.presetID {
-                            let names = store.catalog?.profileNames(for: id) ?? []
-                            Text(names.count == 1 ? names[0] :
-                                 store.catalog != nil && names.isEmpty ? "Unbekanntes Profil · \(id)" : "Profilkennung \(id)").font(.footnote)
-                                .foregroundStyle(colors.secondary)
+                        Spacer(minLength: 0)
+                        if spool.active {
+                            Text(tr("Aktiv")).font(.caption.weight(.semibold)).foregroundStyle(colors.accent)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(colors.soft, in: Capsule())
                         }
-                        if let grams = spool.grams { Text("\(grams) g verbleibend").font(.footnote) }
-                        else if let percent = spool.percent { Text("\(percent) % verbleibend").font(.footnote) }
-                        else { Text("Rest unbekannt").font(.footnote).foregroundStyle(colors.secondary) }
-                    }
+                    }.frame(minHeight: 22)
+                    Text(spool.title).font(.footnote)
+                    Text(profile(spool)).font(.footnote).foregroundStyle(colors.secondary)
+                    Text(remaining(spool)).font(.footnote).foregroundStyle(colors.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                 .settingsCard(colors)
             }
         }
+    }
+
+    private func profile(_ spool: SyncSpool) -> String {
+        guard spool.occupancy != .empty else { return "–" }
+        guard let id = spool.presetID else { return tr("Profil unbekannt") }
+        let names = store.catalog?.profileNames(for: id) ?? []
+        if names.count == 1 { return names[0].components(separatedBy: " @").first ?? names[0] }
+        return store.catalog != nil && names.isEmpty ? tr("Unbekannt · \(id)") : tr("Kennung \(id)")
+    }
+
+    private func remaining(_ spool: SyncSpool) -> String {
+        guard spool.occupancy != .empty else { return "–" }
+        if let grams = spool.grams { return tr("\(grams) g übrig") }
+        return spool.percent.map { tr("\($0) % übrig") } ?? tr("Rest unbekannt")
     }
 }
 
@@ -264,7 +275,7 @@ struct SyncSwatch: View {
                                     blue: Double($0.blue) / 255) } ?? Color.secondary.opacity(0.2))
             .overlay { Circle().strokeBorder(.secondary.opacity(0.35), lineWidth: 1) }
             .frame(width: 17, height: 17)
-            .accessibilityLabel(color?.hex ?? "Farbe unbekannt")
+            .accessibilityLabel(color?.hex ?? tr("Farbe unbekannt"))
     }
 }
 #endif

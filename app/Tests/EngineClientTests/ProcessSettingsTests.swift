@@ -17,12 +17,12 @@ final class ProcessSettingsTests: XCTestCase {
         XCTAssertTrue(keys.contains("overhang_4_4_speed"))
     }
 
-    func testSearchUsesGermanLabelsKeysAndDesktopPaths() throws {
+    func testSearchUsesLabelsKeysAndDesktopPaths() throws {
         let layout = try ProcessLayout.bundled()
         let schema = try definitions()
-        let result = layout.search("starke wand", in: schema)
+        let result = layout.search("STRENGTH wand", in: schema)
         XCTAssertTrue(result.contains(where: { $0.id == "wall_loops" }))
-        XCTAssertTrue(result.first(where: { $0.id == "wall_loops" })?.path.contains("Stärke") == true)
+        XCTAssertTrue(result.first(where: { $0.id == "wall_loops" })?.path.contains("Strength") == true)
         XCTAssertEqual(layout.search("wall_loops", in: schema).map(\.id), ["wall_loops"])
         XCTAssertEqual(layout.search("kein sinnvoller treffer", in: schema).count, 0)
     }

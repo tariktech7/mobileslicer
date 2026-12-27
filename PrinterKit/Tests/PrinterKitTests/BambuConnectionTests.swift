@@ -247,11 +247,24 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
         try await withFixture { file in
             try await printer.connect()
             let receipt = try await printer.upload(file: file, progress: { _ in })
-            XCTAssertNotEqual(receipt.path, file.lastPathComponent)
-            XCTAssertTrue(receipt.path.hasSuffix(".gcode.3mf"))
+            XCTAssertEqual(receipt.path, "example 2.gcode.3mf")
             let wire = await control.writtenText()
             XCTAssertTrue(wire.contains("SIZE example.gcode.3mf\r\nSIZE \(receipt.path)\r\n"))
             XCTAssertTrue(wire.contains("STOR \(receipt.path)\r\nSIZE \(receipt.path)\r\n"))
+            await printer.disconnect()
+        }
+    }
+
+    func testNeverReplacesAnotherFileWithTheSameName() async throws {
+        let control = ftpControl(complete: true, sizeProbe: "213 12\r\n213 999\r\n550 Not found\r\n")
+        let printer = makePrinter([8883: [try mqtt()], 990: [control], 50010: [MemoryByteTransport()]])
+        try await withFixture { file in
+            try await printer.connect()
+            let receipt = try await printer.upload(file: file, progress: { _ in })
+            XCTAssertEqual(receipt.path, "example 3.gcode.3mf")
+            let wire = await control.writtenText()
+            XCTAssertFalse(wire.contains("STOR example.gcode.3mf"))
+            XCTAssertFalse(wire.contains("STOR example 2.gcode.3mf"))
             await printer.disconnect()
         }
     }
@@ -311,7 +324,7 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
             } catch {
                 XCTAssertEqual(error as? PrinterConnectionError, .storageUnavailable)
                 XCTAssertEqual(error.localizedDescription,
-                               "Kein nutzbarer Speicher. Steckt ein USB-Stick oder eine Speicherkarte im Drucker?")
+                               "No usable storage. Is there a USB drive or memory card in the printer?")
             }
             await printer.disconnect()
         }

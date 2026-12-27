@@ -10,6 +10,14 @@ struct EditorViewport: View {
     @AppStorage("editor.framerate") private var showFrameRate = false
 
     var body: some View {
+        #if MS_SCREENS
+        ReplayViewport(preview: preview)
+        #else
+        engineView
+        #endif
+    }
+
+    private var engineView: some View {
         OrcaViewportView(
             isPreview: preview,
             plate: Int32(clamping: model.project?.currentPlate ?? 0),
@@ -47,17 +55,17 @@ struct ViewportToolbar: View {
     var body: some View {
         HStack(spacing: 0) {
             Menu {
-                Button("Isometrisch") { send(.orientation("iso")) }
-                Button("Oben") { send(.orientation("top")) }
-                Button("Unten") { send(.orientation("bottom")) }
-                Button("Vorne") { send(.orientation("front")) }
-                Button("Hinten") { send(.orientation("rear")) }
-                Button("Links") { send(.orientation("left")) }
-                Button("Rechts") { send(.orientation("right")) }
-                Toggle("Bildrate anzeigen", isOn: $showFrameRate)
-            } label: { icon("view.3d", "Ansicht") }
-            Button { send(.wholePlate) } label: { icon("arrow.up.left.and.arrow.down.right", "Ganze Platte zeigen") }
-            Button(action: togglePin) { icon(pinned ? "pin.slash" : "pin", pinned ? "Pin lösen" : "3D-Ansicht anpinnen") }
+                Button(tr("Isometrisch")) { send(.orientation("iso")) }
+                Button(tr("Oben")) { send(.orientation("top")) }
+                Button(tr("Unten")) { send(.orientation("bottom")) }
+                Button(tr("Vorne")) { send(.orientation("front")) }
+                Button(tr("Hinten")) { send(.orientation("rear")) }
+                Button(tr("Links")) { send(.orientation("left")) }
+                Button(tr("Rechts")) { send(.orientation("right")) }
+                Toggle(tr("Bildrate anzeigen"), isOn: $showFrameRate)
+            } label: { icon("view.3d", tr("Ansicht")) }
+            Button { send(.wholePlate) } label: { icon("arrow.up.left.and.arrow.down.right", tr("Ganze Platte zeigen")) }
+            Button(action: togglePin) { icon(pinned ? "pin.slash" : "pin", pinned ? tr("Pin lösen") : tr("3D-Ansicht anpinnen")) }
         }
         .background(.background, in: RoundedRectangle(cornerRadius: 10))
     }
@@ -115,8 +123,6 @@ struct ToolpathControls: View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
                 HStack {
-                    toolbar
-                    Spacer(minLength: 0)
                     if let modes = model.shownPreview?.legend?.viewTypes, !modes.isEmpty {
                         HStack(spacing: 0) {
                             Menu {
@@ -126,16 +132,18 @@ struct ToolpathControls: View {
                                         else { Text(mode.name) }
                                     }
                                 }
-                            } label: { buttonIcon("paintpalette", "Farbansicht") }
+                            } label: { buttonIcon("paintpalette", tr("Farbansicht")) }
                             Button {
                                 if widthClass == .regular { showLegend = true }
                                 else { model.editor.panel = .legend }
-                            } label: { buttonIcon("list.bullet", "Legende") }
+                            } label: { buttonIcon("list.bullet", tr("Legende")) }
                                 .popover(isPresented: $showLegend) {
-                                    ToolpathLegendView(model: model).frame(idealWidth: 380, idealHeight: 480)
+                                    ToolpathLegendView(model: model).frame(idealWidth: 380, idealHeight: 480).sheetColors()
                                 }
                         }.background(.background, in: RoundedRectangle(cornerRadius: 10))
                     }
+                    Spacer(minLength: 0)
+                    toolbar
                 }
                 if let result = model.shownPreview, let layers = result.layers, layers.count > 1 {
                     layerSlider(result, count: layers.count, length: min(240, max(60, proxy.size.height - 130)))
@@ -154,10 +162,10 @@ struct ToolpathControls: View {
             VStack(spacing: 2) {
                 slider.frame(width: length).rotationEffect(.degrees(-90))
                     .frame(width: 44, height: length)
-                    .accessibilityLabel("Schicht").accessibilityValue("\(shown + 1) von \(count)")
+                    .accessibilityLabel(tr("Schicht")).accessibilityValue(tr("\(shown + 1) von \(count)"))
                 Group {
                     Text(verbatim: "\(shown + 1)").font(.footnote.weight(.semibold).monospacedDigit())
-                    Text(verbatim: "von \(count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(verbatim: tr("von \(count)")).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }.lineLimit(1).minimumScaleFactor(0.6).padding(.horizontal, 3).accessibilityHidden(true)
             }
         }
@@ -184,7 +192,7 @@ struct ToolpathBar: View {
                 StepSlider(value: current, range: range[0]...range[1]) { value in
                     model.editor.viewportCommand = ViewportCommand(.moves(range[0]...value))
                 } label: { slider, _ in slider }
-                .frame(minHeight: 44).accessibilityLabel("Werkzeugbewegungen")
+                .frame(minHeight: 44).accessibilityLabel(tr("Werkzeugbewegungen"))
             }
             if let stats = model.lastSlice, stats.plate == model.project?.currentPlate {
                 ViewThatFits(in: .horizontal) {
@@ -200,14 +208,14 @@ struct ToolpathBar: View {
     }
 
     @ViewBuilder private func values(_ stats: SliceResult) -> some View {
-        Label(printTime(stats.time), systemImage: "clock").accessibilityLabel("Druckzeit \(printTime(stats.time))")
-        Text("\(stats.weight.formatted(.number.precision(.fractionLength(1)))) g")
-        Text("\(stats.filamentM.formatted(.number.precision(.fractionLength(2)))) m")
-        if stats.cost > 0 { Text("Kosten \(stats.cost.formatted(.number.precision(.fractionLength(2))))") }
+        Label(printTime(stats.time), systemImage: "clock").accessibilityLabel(tr("Druckzeit \(printTime(stats.time))"))
+        Text("\(stats.weight.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(1)))) g")
+        Text("\(stats.filamentM.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(2)))) m")
+        if stats.cost > 0 { Text(tr("Kosten \(stats.cost.formatted(.number.locale(AppLanguage.current.locale).precision(.fractionLength(2))))")) }
     }
 
     private func printTime(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return "unbekannt" }
+        guard seconds.isFinite, seconds >= 0, seconds < 1e9 else { return tr("unbekannt") }
         let minutes = Int((seconds / 60).rounded(.up))
         return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
     }
@@ -216,33 +224,66 @@ struct ToolpathBar: View {
 @MainActor
 struct ToolpathLegendView: View {
     let model: Workspace
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         List {
             if let legend = model.editor.preview?.legend {
                 ForEach(Array(legend.sections.enumerated()), id: \.offset) { _, section in
                     if let title = section.title, !title.isEmpty { Text(title).font(.headline) }
-                    if let headers = section.headers { Text(headers.joined(separator: " · ")).font(.footnote.weight(.semibold)) }
+                    if let headers = section.headers {
+                        HStack(spacing: 8) {
+                            columns(headers, swatch: legend.sections.contains(where: hasColors))
+                            if legend.sections.contains(where: { $0.rows?.contains { $0.visible != nil } == true }) { Color.clear.frame(width: 24, height: 1) }
+                        }.font(.footnote.weight(.semibold))
+                    }
                     if let rows = section.rows {
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                             if let role = row.toggle?["role"] {
-                                Button { send(.role(role)) } label: { legendRow(row) }
+                                Button { send(.role(role)) } label: { legendRow(row) }.buttonStyle(.plain)
                             } else if let option = row.toggle?["option"] {
-                                Button { send(.option(option)) } label: { legendRow(row) }
+                                Button { send(.option(option)) } label: { legendRow(row) }.buttonStyle(.plain)
                             } else { legendRow(row) }
                         }
                     }
                     if let pairs = section.pairs {
                         ForEach(Array(pairs.enumerated()), id: \.offset) { _, pair in
-                            Text(pair.joined(separator: " · ")).font(.subheadline)
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(pair.first ?? "").frame(maxWidth: .infinity, alignment: .leading)
+                                Text(pair.dropFirst().joined(separator: " ")).monospacedDigit().foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.trailing)
+                            }.font(.subheadline)
                         }
                     }
                     if let button = section.button, let mode = section.timeMode {
                         Button(button) { send(.timeMode(mode)) }.frame(minHeight: 44)
                     }
                 }
+                // A popover on the iPad would use grey rows.
+                .listRowBackground(Palette(scheme: scheme).surface)
             } else {
-                Text("Die Engine hat noch keine Legende geliefert.").foregroundStyle(.secondary)
+                Text(tr("Die Engine hat noch keine Legende geliefert.")).foregroundStyle(.secondary)
+            }
+        }.listColors()
+    }
+
+    private func hasColors(_ section: ToolpathPreview.Legend.Section) -> Bool {
+        section.rows?.contains { $0.color != nil } == true
+    }
+
+    /// First column left, two values right below each other. Further values (length and weight) go under the name,
+    /// a phone has no room for five columns.
+    private func columns(_ cells: [String], swatch: Bool) -> some View {
+        HStack(spacing: 8) {
+            if swatch { Color.clear.frame(width: 14, height: 1) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(cells.first ?? "")
+                let rest = cells.dropFirst(3).filter { !$0.isEmpty }
+                if !rest.isEmpty { Text(rest.joined(separator: " · ")).font(.footnote).monospacedDigit().foregroundStyle(.secondary) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(Array(cells.dropFirst().prefix(2).enumerated()), id: \.offset) { _, cell in
+                Text(cell).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(width: 66, alignment: .trailing)
             }
         }
     }
@@ -254,9 +295,8 @@ struct ToolpathLegendView: View {
                     .fill(Color(red: Double(rgb[0]) / 255, green: Double(rgb[1]) / 255, blue: Double(rgb[2]) / 255))
                     .frame(width: 14, height: 14).accessibilityHidden(true)
             }
-            Text(row.cols.joined(separator: " · ")).font(.subheadline)
-            Spacer(minLength: 0)
-            if let visible = row.visible { Image(systemName: visible ? "eye" : "eye.slash") }
+            columns(row.cols, swatch: false).font(.subheadline)
+            if let visible = row.visible { Image(systemName: visible ? "eye" : "eye.slash").foregroundStyle(.tint).frame(width: 24) }
         }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
     }
     private func send(_ action: ViewportAction) { model.editor.viewportCommand = ViewportCommand(action) }
@@ -266,14 +306,15 @@ struct ToolpathLegendView: View {
 struct PinnedEditorViewport: View {
     let model: Workspace
     let preview: Bool
-    @Binding var large: Bool
+    let large: Bool
+    let resize: () -> Void
     @Binding var corner: Int
     let open, close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button(action: open) { icon("arrow.up.left.and.arrow.down.right", "Vollansicht öffnen") }
+                Button(action: open) { icon("arrow.up.left.and.arrow.down.right", tr("Vollansicht öffnen")) }
                 Image(systemName: "line.3.horizontal").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 12).onEnded { value in
                         var next = corner
@@ -285,14 +326,14 @@ struct PinnedEditorViewport: View {
                         }
                         corner = next
                     })
-                    .accessibilityLabel("Frei positionieren")
-                    .accessibilityAction(named: Text("Nächste Ecke")) { corner = (corner + 1) % 4 }
-                Button { large.toggle() } label: { icon(large ? "minus.magnifyingglass" : "plus.magnifyingglass", "Größe wechseln") }
-                Button(action: close) { icon("xmark", "Pin schließen") }
-            }.background(.background)
+                    .accessibilityLabel(tr("Frei positionieren"))
+                    .accessibilityAction(named: Text(tr("Nächste Ecke"))) { corner = (corner + 1) % 4 }
+                Button(action: resize) { icon(large ? "minus.magnifyingglass" : "plus.magnifyingglass", tr("Größe wechseln")) }
+                Button(action: close) { icon("xmark", tr("Pin schließen")) }
+            }.frame(maxWidth: .infinity).background(.background)
             EditorViewport(model: model, preview: preview, thumbnail: true)
                 .frame(height: large ? 155 : 100)
-                .accessibilityLabel(preview ? "Angepinnte Werkzeugwege" : "Angepinntes Modell")
+                .accessibilityLabel(preview ? tr("Angepinnte Werkzeugwege") : tr("Angepinntes Modell"))
         }
         .frame(width: large ? 236 : 184).clipShape(RoundedRectangle(cornerRadius: 12))
     }

@@ -39,9 +39,9 @@ final class RenderStats: @unchecked Sendable {
 
     var text: String {
         lock.withLock {
-            guard !intervals.isEmpty else { return "Bildrate: bitte drehen" }
+            guard !intervals.isEmpty else { return tr("Bildrate: bitte drehen") }
             let mean = intervals.reduce(0, +) / Double(intervals.count)
-            return "\(Int((1 / max(mean, 0.001)).rounded())) Bilder/s · \(Int((drawing * 1000).rounded())) ms"
+            return tr("\(Int((1 / max(mean, 0.001)).rounded())) Bilder/s · \(Int((drawing * 1000).rounded())) ms")
         }
     }
 }

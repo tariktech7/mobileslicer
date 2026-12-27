@@ -56,9 +56,9 @@ final class EngineDialogCenter {
     private nonisolated static func openProjectFile() -> (descriptor: Int32, name: String)? {
         guard let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         let format = DateFormatter()
-        format.locale = Locale(identifier: "de_DE")
+        format.locale = AppLanguage.current.locale
         format.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        let name = "Projekt \(format.string(from: Date())).3mf"
+        let name = tr("Projekt \(format.string(from: Date())).3mf")
         let descriptor = Darwin.open(folder.appendingPathComponent(name).path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
         return descriptor >= 0 ? (descriptor, name) : nil
     }
@@ -81,14 +81,14 @@ final class EngineDialogCenter {
         let dialog: PendingEngineDialog? = {
             switch question {
             case .message(let msg):
-                let title = (msg.caption?.isEmpty == false) ? msg.caption! : "Hinweis"
+                let title = (msg.caption?.isEmpty == false) ? msg.caption! : tr("Hinweis")
                 // The core lists the confirming answer first.
                 let buttons = msg.buttons.isEmpty
                     ? [DialogButton(id: 5100, label: "OK", prominent: true)]
                     : msg.buttons.enumerated().map { DialogButton(id: $1.id, label: $1.label, prominent: $0 == 0) }
                 let hasDSA = (msg.dsa == true)
                 let cbTitle: String? = hasDSA
-                    ? ((msg.dsaLabel?.isEmpty == false) ? msg.dsaLabel : "Nicht erneut anzeigen")
+                    ? ((msg.dsaLabel?.isEmpty == false) ? msg.dsaLabel : tr("Nicht erneut anzeigen"))
                     : ((msg.checkbox?.isEmpty == false) ? msg.checkbox : nil)
                 let hasCheckbox = (cbTitle != nil)
                 return PendingEngineDialog(
@@ -135,17 +135,17 @@ final class EngineDialogCenter {
                 // Button-IDs nur intern fuer dieses Dialog-Objekt
                 let idCancel = 0, idDiscard = 1, idTransfer = 2, idSave = 3
                 var buttons: [DialogButton] = []
-                if canTransfer { buttons.append(DialogButton(id: idTransfer, label: "Änderungen mitnehmen", prominent: true)) }
+                if canTransfer { buttons.append(DialogButton(id: idTransfer, label: tr("Änderungen mitnehmen"), prominent: true)) }
                 // Orca's own profiles are read-only, so the changes go into a profile of their own.
-                let ownName = presetName.hasSuffix(" - Angepasst") ? presetName : presetName + " - Angepasst"
-                if canSave { buttons.append(DialogButton(id: idSave, label: "Als eigenes Profil speichern", prominent: !canTransfer)) }
-                buttons.append(DialogButton(id: idDiscard, label: "Änderungen verwerfen"))
-                buttons.append(DialogButton(id: idCancel, label: "Abbrechen"))
-                let count = optionCount == 1 ? "eine Einstellung" : optionCount > 0 ? "\(optionCount) Einstellungen" : "Einstellungen"
-                let target = newPreset.isEmpty ? "das Profil wechselst" : "zu „\(newPreset)“ wechselst"
-                let msg = "Du hast \(count) in „\(presetName)“ geändert. Was soll damit passieren, wenn du \(target)?"
+                let ownName = presetName.hasSuffix(tr(" - Angepasst")) ? presetName : presetName + tr(" - Angepasst")
+                if canSave { buttons.append(DialogButton(id: idSave, label: tr("Als eigenes Profil speichern"), prominent: !canTransfer)) }
+                buttons.append(DialogButton(id: idDiscard, label: tr("Änderungen verwerfen")))
+                buttons.append(DialogButton(id: idCancel, label: tr("Abbrechen")))
+                let count = optionCount == 1 ? tr("eine Einstellung") : optionCount > 0 ? tr("\(optionCount) Einstellungen") : tr("Einstellungen")
+                let target = newPreset.isEmpty ? tr("das Profil wechselst") : tr("zu „\(newPreset)“ wechselst")
+                let msg = tr("Du hast \(count) in „\(presetName)“ geändert. Was soll damit passieren, wenn du \(target)?")
                 return PendingEngineDialog(
-                    title: "Ungespeicherte Änderungen",
+                    title: tr("Ungespeicherte Änderungen"),
                     message: msg,
                     buttons: buttons,
                     checkboxTitle: nil,
@@ -170,16 +170,16 @@ final class EngineDialogCenter {
 
             case .stepMesh:
                 box.value = ["ok": .bool(false)]
-                notify("STEP-Import ist in dieser Version nicht verfügbar und wurde abgebrochen.")
+                notify(tr("STEP-Import ist in dieser Version nicht verfügbar und wurde abgebrochen."))
                 return nil
 
             case .saveProject:
                 if let file = Self.openProjectFile() {
                     box.value = ["fd": .integer(Int(file.descriptor))]
-                    notify("Das bisherige Projekt liegt als „\(file.name)“ in der App Dateien unter MobileSlicer.")
+                    notify(tr("Das bisherige Projekt liegt als „\(file.name)“ in der App Dateien unter MobileSlicer."))
                 } else {
                     box.value = [:]
-                    notify("Das Projekt konnte nicht gesichert werden. Der Vorgang wurde abgebrochen.")
+                    notify(tr("Das Projekt konnte nicht gesichert werden. Der Vorgang wurde abgebrochen."))
                 }
                 return nil
 
@@ -187,28 +187,28 @@ final class EngineDialogCenter {
                 switch kind {
                 case "cloud_auth":
                     box.value = ["token": .string("")]
-                    notify("Anmeldung am externen Druckerdienst ist in dieser App-Ansicht nicht verfügbar.")
+                    notify(tr("Anmeldung am externen Druckerdienst ist in dieser App-Ansicht nicht verfügbar."))
                 case "3dprinteros_upload":
                     box.value = ["ok": .bool(false)]
-                    notify("3DPrinterOS-Upload ist in dieser Version nicht verfügbar.")
+                    notify(tr("3DPrinterOS-Upload ist in dieser Version nicht verfügbar."))
                 case "plugin_picker":
                     box.value = ["ok": .bool(false), "index": .integer(-1)]
-                    notify("Python-Plugins sind in dieser Version deaktiviert.")
+                    notify(tr("Python-Plugins sind in dieser Version deaktiviert."))
                 case "open_file":
                     box.value = ["path": .string("")]
-                    notify("Dateiauswahl per Plugin-Rückfrage ist in dieser Version nicht verfügbar.")
+                    notify(tr("Dateiauswahl per Plugin-Rückfrage ist in dieser Version nicht verfügbar."))
                 case "color_decompose":
                     box.value = ["ok": .bool(false)]
-                    notify("Farbzerlegung hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen.")
+                    notify(tr("Farbzerlegung hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen."))
                 case "mixed_filament":
                     box.value = ["ok": .bool(false)]
-                    notify("Mischfilament-Editor hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen.")
+                    notify(tr("Mischfilament-Editor hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen."))
                 case "texture_import":
                     box.value = ["ok": .bool(false), "action": .string("cancel")]
-                    notify("Textur-Import hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen.")
+                    notify(tr("Textur-Import hat in dieser Version noch keine eigene Ansicht und wurde abgebrochen."))
                 default:
                     box.value = [:]
-                    notify("Rückfrage „\(kind)“ wird noch nicht unterstützt und wurde sicher abgebrochen.")
+                    notify(tr("Rückfrage „\(kind)“ wird noch nicht unterstützt und wurde sicher abgebrochen."))
                 }
                 return nil
             }
@@ -307,7 +307,7 @@ private struct DialogLayer: View {
                     model.dialogs.submit(buttonID: $0)
                 }.id(dialog.id)
             } else if let problem = model.problem {
-                card("Hinweis", problem, [DialogButton(id: 0, label: "OK", prominent: true)], checkbox: nil) { _ in
+                card(tr("Hinweis"), problem, [DialogButton(id: 0, label: "OK", prominent: true)], checkbox: nil) { _ in
                     model.problem = nil
                 }
             }
@@ -326,13 +326,14 @@ private struct DialogLayer: View {
             VStack(spacing: 8) {
                 ForEach(buttons) { button in
                     if button.prominent {
-                        Button { answer(button.id) } label: { label(button) }.buttonStyle(.borderedProminent)
+                        Button { answer(button.id) } label: { label(button) }.prominentButton()
                     } else {
                         Button { answer(button.id) } label: { label(button) }.buttonStyle(.bordered)
                     }
                 }
             }
         }
+        .buttonBorderShape(.roundedRectangle(radius: 14))
         .padding(20).frame(maxWidth: 400)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
         .padding(24)

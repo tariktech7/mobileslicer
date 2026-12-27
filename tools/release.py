@@ -167,4 +167,5 @@ def main():
     print(f"Veröffentlicht: https://github.com/{OWNER}/{REPO}\nQuelle für AltStore: {RAW}/apps.json")
 
 
-main()
+if __name__ == "__main__":
+    main()

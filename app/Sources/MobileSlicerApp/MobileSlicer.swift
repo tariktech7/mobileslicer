@@ -85,6 +85,11 @@ final class Workspace {
     var renderToken = 0
     var shareURL: URL?
     var showShare = false
+    var showSend = false
+    /// The alert asking for a file name is open for this export.
+    var namingFile: FileExport?
+    var chosenFileName: (document: UUID, name: String)?
+    var acceptedReview: PrinterSyncReview?
     var settings: SettingsStore
 
     init(engine: EngineClient? = nil) {
@@ -109,7 +114,7 @@ final class Workspace {
             return
         }
         let firstRun = OrcaCoreFactory.isFirstRun(dataURL: dataURL)
-        bootMessage = firstRun ? "Profile werden beim ersten Start vorbereitet …" : "Engine wird gestartet …"
+        bootMessage = firstRun ? tr("Profile werden beim ersten Start vorbereitet …") : tr("Engine wird gestartet …")
         let host = EngineHost(
             event: { [weak self] event in
                 Task { @MainActor [weak self] in
@@ -125,7 +130,7 @@ final class Workspace {
                 transport: transport,
                 resources: resources,
                 data: dataURL,
-                language: "de",
+                language: AppLanguage.current.rawValue,
                 host: host
             )
             engine = client
@@ -155,7 +160,7 @@ final class Workspace {
         case .sliceStarted:
             slicing = true
             slicePercent = 0
-            sliceStatus = "Slicen …"
+            sliceStatus = tr("Slicen …")
         case .sliceProgress(_, let percent, let text):
             slicing = true
             slicePercent = percent
@@ -164,14 +169,14 @@ final class Workspace {
             lastSlice = result
             editor.changedSinceSlice = changedWhileSlicing
             slicePercent = 100
-            sliceStatus = "Fertig"
+            sliceStatus = tr("Fertig")
             renderToken &+= 1
         case .sliceError(_, let text), .sliceEmpty(_, let text):
             problem = text
             slicing = false
         case .sliceCanceled:
             slicing = false
-            sliceStatus = "Abgebrochen"
+            sliceStatus = tr("Abgebrochen")
         case .sliceFinished:
             slicing = false
             if let engine {
@@ -184,7 +189,7 @@ final class Workspace {
             editor.preview = try? ToolpathPreview.decode(data)
         case .other(let kind, let data) where kind == "preview_error":
             let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["text"] as? String
-            problem = "Die Vorschau kann nicht gezeichnet werden: \(text ?? "unbekannter Fehler")"
+            problem = tr("Die Vorschau kann nicht gezeichnet werden: \(text ?? tr("unbekannter Fehler"))")
         case .presets, .sliceWarning, .other:
             break
         }
@@ -193,7 +198,7 @@ final class Workspace {
     /// Files from the picker. In the editor they join the open project, otherwise the first one is opened.
     func importChosen(_ urls: [URL]) async {
         guard let first = urls.first else {
-            problem = "Es wurde keine Datei übergeben. Bitte noch einmal auswählen."
+            problem = tr("Es wurde keine Datei übergeben. Bitte noch einmal auswählen.")
             return
         }
         if area == .edit, project?.objects.isEmpty == false {
@@ -210,11 +215,11 @@ final class Workspace {
             if Task.isCancelled { return false }
         }
         if slicing {
-            problem = "Während des Slicens kann keine Datei geöffnet werden."
+            problem = tr("Während des Slicens kann keine Datei geöffnet werden.")
             return false
         }
         if engine == nil {
-            problem = "Die Engine ist nicht gestartet. Bitte die App neu öffnen."
+            problem = tr("Die Engine ist nicht gestartet. Bitte die App neu öffnen.")
             return false
         }
         return true
@@ -263,7 +268,7 @@ final class Workspace {
             let loaded = try await engine.open(file)
             guard loaded.canceled != true else {
                 if project?.objects.isEmpty == false { area = previous }
-                if problem == nil { problem = "Das Öffnen von „\(url.lastPathComponent)“ wurde abgebrochen." }
+                if problem == nil { problem = tr("Das Öffnen von „\(url.lastPathComponent)“ wurde abgebrochen.") }
                 return false
             }
             fileName = url.lastPathComponent
@@ -279,7 +284,7 @@ final class Workspace {
             await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
             return true
         } catch {
-            problem = "„\(url.lastPathComponent)“ konnte nicht geöffnet werden: \(error.localizedDescription)"
+            problem = tr("„\(url.lastPathComponent)“ konnte nicht geöffnet werden: \(error.localizedDescription)")
             return false
         }
     }
@@ -300,11 +305,11 @@ final class Workspace {
     func startSlice(checked: Bool = false) async {
         guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, !checkingPrinter else { return }
         guard editor.transform == nil, editor.gizmo == .none else {
-            problem = "Beende zuerst das offene Werkzeug mit „Fertig“ oder „Abbrechen“."
+            problem = tr("Beende zuerst das offene Werkzeug mit „Fertig“ oder „Abbrechen“.")
             return
         }
         guard !matchingPrinter else {
-            problem = "Der Drucker wird gerade eingerichtet. Danach kannst du slicen."
+            problem = tr("Der Drucker wird gerade eingerichtet. Danach kannst du slicen.")
             return
         }
         // Without a real printer profile Orca only reports a cryptic G-code error.
@@ -312,13 +317,16 @@ final class Workspace {
             choosingPrinterModel = true
             return
         }
-        if !checked, await needsPrinterReview(.slice) { return }
+        if !checked {
+            acceptedReview = nil
+            if await needsPrinterReview(.slice) { return }
+        }
         // A second quick tap may have passed the checks above while this one was waiting.
         guard !slicing, !loading, !editor.busy else { return }
         changedWhileSlicing = false
         slicing = true
         slicePercent = 0
-        sliceStatus = "Slicen …"
+        sliceStatus = tr("Slicen …")
         do {
             let state = try await engine.slice(plate: project?.currentPlate ?? 0)
             if state != .started { slicing = false }
@@ -334,12 +342,16 @@ final class Workspace {
     }
 
     func exportSliced3MF(checked: Bool = false) async {
-        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
+        guard engine != nil, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
         if !checked, await needsPrinterReview(.export) { return }
+        await dialogs.untilNoSheet()
+        namingFile = .sliced
+    }
+
+    func exportSliced3MF(named name: String) async {
+        guard let engine, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
         let plate = project?.currentPlate ?? 0
-        let name = (project?.project ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\:")).joined(separator: "-")
-        let baseName = (name.isEmpty ? "druck" : name) + ".gcode.3mf"
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(baseName)
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".gcode.3mf")
         try? FileManager.default.removeItem(at: dest)
         do {
             try await engine.export(.sliced3MF(plate: plate), to: dest)
@@ -349,6 +361,21 @@ final class Workspace {
         } catch {
             problem = error.localizedDescription
         }
+    }
+}
+
+/// Closes a sheet. As a symbol it is narrow, so that the title stays in the middle.
+struct CloseButton: View {
+    let label: String
+    let action: () -> Void
+
+    init(_ label: String = tr("Schließen"), action: @escaping () -> Void) {
+        self.label = label
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) { Image(systemName: "xmark") }.accessibilityLabel(label)
     }
 }
 
@@ -371,16 +398,48 @@ struct Palette {
     var border: Color { tone(0xD5DBD4, 0x2C342E) }
 }
 
+/// The filled button for the main action. Without this the text would take the ink colour of the page.
+private struct ProminentButton: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+    func body(content: Content) -> some View {
+        let colors = Palette(scheme: scheme)
+        content.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14)).foregroundStyle(enabled ? colors.onAccent : colors.secondary)
+    }
+}
+
+/// Opaque and in the colours of the app. The system lets the 3D view shine through half sheets.
+private struct SheetColors: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View { content.buttonBorderShape(.roundedRectangle(radius: 14)).presentationBackground(Palette(scheme: scheme).background) }
+}
+
+private struct ListColors: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        content.contentMargins(.top, 8, for: .scrollContent).scrollContentBackground(.hidden).background(Palette(scheme: scheme).background.ignoresSafeArea())
+    }
+}
+
+extension View {
+    func prominentButton() -> some View { modifier(ProminentButton()) }
+    func sheetColors() -> some View { modifier(SheetColors()) }
+    func listColors() -> some View { modifier(ListColors()) }
+}
+
 @MainActor
 private struct WorkspaceView: View {
     @State private var model = Workspace()
     @AppStorage("appearance") private var appearance = Appearance.system
+    @AppStorage(AppLanguage.preferenceKey) private var language = AppLanguage.current.rawValue
+    @State private var languageChanged = false
     @AppStorage("editor.pin.area") private var pinArea = ""
     @AppStorage("editor.pin.large") private var pinLarge = false
     @AppStorage("editor.pin.corner") private var pinCorner = 1
     @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.scenePhase) private var scenePhase
+    @State private var fileNameDraft = ""
     private var colors: Palette { Palette(scheme: scheme) }
 
     var body: some View {
@@ -397,7 +456,6 @@ private struct WorkspaceView: View {
                                      scheme: scheme, tint: colors.accent).frame(width: 0, height: 0))
         .background(colors.background.ignoresSafeArea())
         .foregroundStyle(colors.ink)
-        .tint(colors.accent)
         .preferredColorScheme(appearance.scheme)
         .task { await model.startEngineIfAvailable() }
         .task(id: PreviewVisibility(engine: model.engine.map { ObjectIdentifier($0) }, visible: previewIsVisible)) {
@@ -440,23 +498,45 @@ private struct WorkspaceView: View {
         .sheet(item: Binding(get: { model.editor.panel }, set: { model.editor.panel = $0 })) { panel in
             EditorSheetView(model: model, panel: panel)
         }
+        .sheet(isPresented: $model.showSend) { PrinterSendSheet(model: model) }
+        .alert(tr("Dateiname"), isPresented: Binding(
+            get: { model.namingFile != nil }, set: { if !$0 { model.namingFile = nil } }
+        ), presenting: model.namingFile) { file in
+            TextField("Name", text: $fileNameDraft)
+            Button(tr("Abbrechen"), role: .cancel) {}
+            Button(file == .sliced ? tr("Exportieren") : tr("Sichern")) {
+                let name = model.rememberFileName(fileNameDraft)
+                Task {
+                    if file == .sliced { await model.exportSliced3MF(named: name) } else { await model.saveProject(named: name) }
+                }
+            }
+        } message: { file in
+            Text(file == .sliced ? tr("Wird als .gcode.3mf gesichert.") : tr("Wird als .3mf gesichert."))
+        }
+        .onChange(of: model.namingFile) { _, file in
+            if file != nil { fileNameDraft = model.suggestedFileName }
+        }
         .sheet(isPresented: $model.showShare) {
             if let url = model.shareURL {
                 ShareSheet(items: [url])
             }
         }
         .onOpenURL { url in Task { await model.open(url) } }
+        // Last, so that the sheets above get the colour as well.
+        .tint(colors.accent)
+        .buttonBorderShape(.roundedRectangle(radius: 14))
     }
 
     private var phone: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(model.area.rawValue).font(.title2.bold())
+                Text(tr(name: model.area.rawValue)).font(.title2.bold())
                 Spacer()
                 if model.area == .projects { options }
                 if model.area == .edit { editorHistory }
             }
-            .frame(minHeight: 52).padding(.horizontal, 16).background(colors.surface)
+            // The icons are centred in 44 points, so less padding puts them in line with the content below.
+            .frame(minHeight: 52).padding(.leading, 16).padding(.trailing, 6).background(colors.surface)
             bootBanner
             if model.area == .settings {
                 Divider()
@@ -480,19 +560,27 @@ private struct WorkspaceView: View {
             HStack(spacing: 8) {
                 Button { model.sidebar.toggle() } label: {
                     Image(systemName: "sidebar.left").frame(width: 44, height: 44)
-                }.accessibilityLabel("Seitenleiste umschalten")
+                }.accessibilityLabel(tr("Seitenleiste umschalten"))
                 ForEach([Area.edit, .preview, .printer, .projects], id: \.self) { area in
                     navigation(area, compact: false)
                 }
                 Spacer(minLength: 0)
-                if model.slicing {
-                    Button("Abbrechen") { Task { await model.cancelSlice() } }
-                } else {
-                    Button("Slicen") { Task { await model.startSlice() } }
-                        .disabled(model.engine == nil || (model.project?.objects.isEmpty ?? true))
+                // Editor and preview have the same actions in the bar below the 3D view.
+                if model.area != .edit && model.area != .preview {
+                Group {
+                    if model.slicing {
+                        Button(tr("Abbrechen")) { Task { await model.cancelSlice() } }
+                    } else {
+                        Button(tr("Slicen")) { Task { await model.startSlice() } }
+                            .disabled(model.engine == nil || (model.project?.objects.isEmpty ?? true))
+                    }
+                    Button("Export") { Task { await model.exportSliced3MF() } }
+                        .disabled(model.engine == nil || !model.hasToolpaths)
+                }.buttonStyle(.bordered).fixedSize()
+                Button { Task { await model.startSending() } } label: { Label(tr("Senden"), systemImage: "paperplane.fill") }
+                    .prominentButton().fixedSize().accessibilityLabel(tr("An Drucker senden"))
+                    .disabled(model.engine == nil || !model.hasToolpaths || model.checkingPrinter)
                 }
-                Button("Export") { Task { await model.exportSliced3MF() } }
-                    .disabled(model.engine == nil || !model.hasToolpaths)
                 options
             }
             .padding(.horizontal, 12).frame(minHeight: 56).background(colors.surface)
@@ -501,26 +589,20 @@ private struct WorkspaceView: View {
             HStack(spacing: 0) {
                 if model.sidebar {
                     VStack(alignment: .leading, spacing: 0) {
-                        Picker("Seitenleiste", selection: $model.panel) {
-                            ForEach(["Drucker", "Prozess", "Objekte"], id: \.self) { Text($0) }
+                        Picker(tr("Seitenleiste"), selection: $model.panel) {
+                            ForEach(["Drucker", "Prozess", "Objekte"], id: \.self) { Text(tr(name: $0)) }
                         }.pickerStyle(.segmented).frame(minHeight: 44).padding(.horizontal, 12)
                         Divider()
                         if model.panel == "Prozess" {
                             ProcessSettingsView(store: model.settings, project: model.project, sidebar: true)
                                 .id(ObjectIdentifier(model.settings))
                         } else if model.panel == "Drucker" {
-                            Button {
-                                navigate(.printer)
-                            } label: {
-                                Label(model.printerSync.selected?.name ?? "Drucker hinzufügen", systemImage: "printer")
-                                    .frame(minHeight: 44)
-                            }.padding(16)
-                            Spacer(minLength: 0)
+                            printerView
                         } else {
                             EditorObjectList(model: model)
                         }
                     }
-                    .frame(width: 320).background(colors.surface)
+                    .frame(width: 350).background(colors.surface)
                     Divider()
                 }
                 pinnedPlacement(content(tablet: true))
@@ -540,7 +622,7 @@ private struct WorkspaceView: View {
         if model.booting {
             HStack(spacing: 10) {
                 ProgressView()
-                Text(model.bootMessage.isEmpty ? "Engine wird gestartet …" : model.bootMessage)
+                Text(model.bootMessage.isEmpty ? tr("Engine wird gestartet …") : model.bootMessage)
                     .font(.subheadline)
                     .foregroundStyle(colors.secondary)
                 Spacer(minLength: 0)
@@ -551,7 +633,7 @@ private struct WorkspaceView: View {
         } else if let printer = model.settingUpPrinter {
             HStack(spacing: 10) {
                 ProgressView()
-                Text("\(printer) wird eingerichtet. Das dauert beim ersten Mal etwas.")
+                Text(tr("\(printer) wird eingerichtet. Das dauert beim ersten Mal etwas."))
                     .font(.subheadline)
                     .foregroundStyle(colors.secondary)
                 Spacer(minLength: 0)
@@ -564,26 +646,31 @@ private struct WorkspaceView: View {
 
     private var options: some View {
         Menu {
-            Picker("Darstellung", selection: $appearance) {
-                ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue) }
+            Picker(tr("Darstellung"), selection: $appearance) {
+                ForEach(Appearance.allCases, id: \.self) { Text(tr(name: $0.rawValue)) }
             }
+            Picker(tr("Sprache"), selection: Binding(get: { language }, set: { language = $0; languageChanged = $0 != AppLanguage.current.rawValue })) {
+                ForEach(AppLanguage.allCases, id: \.rawValue) { Text($0.name) }
+            }.pickerStyle(.menu)
         } label: {
             Image(systemName: "gearshape").frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("App-Optionen")
+        .accessibilityLabel(tr("App-Optionen"))
+        .alert(tr("Sprache geändert"), isPresented: $languageChanged) { Button("OK") {} } message: {
+            Text(tr("Schließe die App ganz und öffne sie neu, dann gilt die neue Sprache. Sichere vorher dein Projekt."))
+        }
     }
 
     private func navigation(_ area: Area, compact: Bool) -> some View {
         let selected = model.area == area
         return Button { navigate(area) } label: {
             VStack(spacing: 3) {
-                if compact { Image(systemName: area.icon).font(.system(size: 21)) }
-                Text(area.rawValue).font(.system(size: compact ? 13 : 15, weight: selected ? .semibold : .regular))
-                    .lineLimit(1).minimumScaleFactor(0.82)
+                if compact { Image(systemName: area.icon).font(.system(size: 21)).frame(height: 26) }
+                Text(tr(name: area.rawValue)).font(.system(size: compact ? 11 : 15, weight: selected ? .semibold : .regular)).lineLimit(1)
             }
             .foregroundStyle(selected ? colors.accent : colors.secondary)
             .padding(.horizontal, compact ? 0 : 10)
-            .frame(maxWidth: compact ? .infinity : nil, minHeight: compact ? 62 : 44)
+            .frame(maxWidth: compact ? .infinity : nil, minHeight: compact ? 54 : 44)
             .background(selected && !compact ? colors.soft : .clear, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
@@ -626,11 +713,11 @@ private struct WorkspaceView: View {
             Button { Task { await model.editProject { try await $0.undo() } } } label: {
                 Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Rückgängig").disabled(model.project?.canUndo != true)
+            .accessibilityLabel(tr("Rückgängig")).disabled(model.project?.canUndo != true)
             Button { Task { await model.editProject { try await $0.redo() } } } label: {
                 Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Wiederholen").disabled(model.project?.canRedo != true)
+            .accessibilityLabel(tr("Wiederholen")).disabled(model.project?.canRedo != true)
         }.disabled(!model.editingAvailable || model.editor.transform != nil || model.editor.gizmo != .none)
     }
 
@@ -640,7 +727,7 @@ private struct WorkspaceView: View {
         if !showsFullViewport, model.area != .preview, model.engine != nil, OrcaViewportBridge.isAvailable,
            pinArea == Area.edit.rawValue || (preview && model.hasToolpaths) {
             view.safeAreaInset(edge: (pinCorner & 2) == 0 ? .top : .bottom, spacing: 0) {
-                PinnedEditorViewport(model: model, preview: preview, large: $pinLarge, corner: $pinCorner,
+                PinnedEditorViewport(model: model, preview: preview, large: pinLarge, resize: { pinLarge.toggle() }, corner: $pinCorner,
                                      open: { navigate(preview ? .preview : .edit) }, close: { pinArea = "" })
                     .frame(maxWidth: .infinity, alignment: (pinCorner & 1) == 0 ? .leading : .trailing)
                     .padding(6)
@@ -671,7 +758,7 @@ private struct WorkspaceView: View {
                 ScrollView { EditorInspector(model: model) }
                     .frame(maxHeight: 250).background(colors.surface)
             } else {
-                if !tablet && !preview { EditorToolsView(model: model) }
+                if !tablet && !preview { EditorToolsView(model: model).background(colors.surface) }
                 if preview { ToolpathBar(model: model).background(colors.surface) }
                 actionBar
             }
@@ -681,26 +768,30 @@ private struct WorkspaceView: View {
                     Spacer(minLength: 0)
                     Button { model.editor.problem = nil } label: {
                         Image(systemName: "xmark").frame(width: 44, height: 44)
-                    }.accessibilityLabel("Hinweis schließen")
+                    }.accessibilityLabel(tr("Hinweis schließen"))
                 }.padding(.leading, 12).background(colors.surface)
             }
+        }
+    }
+
+    private var printerView: some View {
+        PrinterSyncView(store: model.printerSync, engine: model.engine, profileModel: model.profileModel,
+                        settingUp: model.matchingPrinter, chooseModel: { model.choosePrinterModel($0) }) {
+            Task { _ = await model.needsPrinterReview(.filaments) }
         }
     }
 
     private func content(tablet: Bool = false) -> some View {
         VStack(spacing: 0) {
             if model.area == .printer {
-                PrinterSyncView(store: model.printerSync, engine: model.engine, profileModel: model.profileModel,
-                                settingUp: model.matchingPrinter, chooseModel: { model.choosePrinterModel($0) }) {
-                    Task { _ = await model.needsPrinterReview(.filaments) }
-                }
+                printerView
             } else if showsFullViewport {
                 editorSurface(tablet: tablet)
             } else {
                 ScrollView {
                     VStack(spacing: 14) {
                         if model.loading {
-                            ProgressView("Datei wird geöffnet …")
+                            ProgressView(tr("Datei wird geöffnet …"))
                         } else if model.area == .preview && model.slicing {
                             ProgressView(model.sliceStatus)
                         } else {
@@ -711,7 +802,7 @@ private struct WorkspaceView: View {
                             Text(headline).font(.title2.bold())
                             Text(detail).font(.body).foregroundStyle(colors.secondary)
                             if model.engine == nil && !model.booting {
-                                Label("Engine nicht enthalten", systemImage: "info.circle")
+                                Label(tr("Engine nicht enthalten"), systemImage: "info.circle")
                                     .font(.subheadline).foregroundStyle(colors.secondary)
                             }
                         }
@@ -726,10 +817,10 @@ private struct WorkspaceView: View {
             }
             if model.area == .projects {
                 Button { model.editor.panel = .calibration } label: {
-                    Label("Drucker kalibrieren", systemImage: "slider.horizontal.3").frame(minHeight: 44)
+                    Label(tr("Drucker kalibrieren"), systemImage: "slider.horizontal.3").frame(minHeight: 44)
                 }.disabled(!model.editingAvailable)
                 Button { model.choosing = true } label: {
-                    Label("Importieren", systemImage: "plus").font(.headline)
+                    Label(tr("Importieren"), systemImage: "plus").font(.headline)
                         .frame(maxWidth: 480, minHeight: 52)
                         .foregroundStyle(colors.onAccent)
                         .background(colors.accent, in: RoundedRectangle(cornerRadius: 14))
@@ -738,7 +829,7 @@ private struct WorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(model.area == .edit || model.area == .preview ? colors.canvas : colors.background)
+        .background(showsFullViewport ? colors.canvas : colors.background)
     }
 
     private var actionBar: some View {
@@ -746,55 +837,62 @@ private struct WorkspaceView: View {
             if model.slicing {
                 ProgressView(value: Double(model.slicePercent), total: 100)
                 Text("\(model.slicePercent) %").monospacedDigit().font(.subheadline)
-                Button("Abbrechen") { Task { await model.cancelSlice() } }
+                Button(tr("Abbrechen")) { Task { await model.cancelSlice() } }
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
             } else if model.checkingPrinter {
                 ProgressView()
-                Text("Drucker wird geprüft …").font(.subheadline)
+                Text(tr("Drucker wird geprüft …")).font(.subheadline)
                 Spacer(minLength: 0)
             } else if model.hasToolpaths {
                 // Slicing again would give the same result. The button returns as soon as something changes.
                 if model.area == .edit {
-                    mainAction("Vorschau ansehen", "square.3.layers.3d") { navigate(.preview) }
+                    sideAction(tr("Vorschau")) { navigate(.preview) }
                 } else {
-                    mainAction("Export .gcode.3mf", "square.and.arrow.up") { Task { await model.exportSliced3MF() } }
+                    sideAction("Export") { Task { await model.exportSliced3MF() } }
                 }
+                mainAction(tr("An Drucker senden"), "paperplane.fill") { Task { await model.startSending() } }
             } else {
-                mainAction("Slicen", "scissors") { Task { await model.startSlice() } }
+                mainAction(tr("Slicen"), "scissors") { Task { await model.startSlice() } }
                     .disabled((model.project?.objects.isEmpty ?? true) || model.editor.busy)
             }
         }
-        .frame(minHeight: 46)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .padding(12)
+        .frame(maxWidth: 620, minHeight: 50)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(colors.surface)
+    }
+
+    private func sideAction(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).font(.headline).lineLimit(1).frame(minHeight: 34) }
+            .buttonStyle(.bordered).fixedSize()
     }
 
     private func mainAction(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity, minHeight: 34)
-        }.buttonStyle(.borderedProminent)
+            Label(title, systemImage: icon).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, minHeight: 34)
+        }.prominentButton()
     }
 
     private var headline: String {
         switch model.area {
-        case .projects: model.fileName ?? "Modell importieren"
-        case .edit: model.project?.project ?? "Kein Modell geöffnet"
-        case .settings: model.engine == nil ? "Keine Profile geladen" : "Profile geladen"
-        case .preview: "Noch keine Vorschau"
-        case .printer: "Kein Drucker verbunden"
+        case .projects: model.fileName ?? tr("Modell importieren")
+        case .edit: model.project?.project ?? tr("Kein Modell geöffnet")
+        case .settings: model.engine == nil ? tr("Keine Profile geladen") : tr("Profile geladen")
+        case .preview: tr("Noch keine Vorschau")
+        case .printer: tr("Kein Drucker verbunden")
         }
     }
 
     private var detail: String {
         switch model.area {
-        case .projects: model.fileName == nil ? "STL, 3MF oder OBJ auswählen." : (model.engine == nil ? "Datei ausgewählt. Zum Öffnen wird die Engine benötigt." : "Datei bereit.")
-        case .edit: model.engine == nil ? "Die Engine startet noch." : "Öffne unter Projekte eine Datei zum Bearbeiten."
-        case .settings: "Hier wählst du Drucker, Filament und Prozess."
-        case .preview: "Nach dem Slicen siehst du hier die Werkzeugwege."
-        case .printer: "Hier erscheinen Druckstatus und Filamente."
+        case .projects: model.fileName == nil ? tr("STL, 3MF oder OBJ auswählen.") : (model.engine == nil ? tr("Datei ausgewählt. Zum Öffnen wird die Engine benötigt.") : tr("Datei bereit."))
+        case .edit: model.engine == nil ? tr("Die Engine startet noch.") : tr("Öffne unter Projekte eine Datei zum Bearbeiten.")
+        case .settings: tr("Hier wählst du Drucker, Filament und Prozess.")
+        case .preview: tr("Nach dem Slicen siehst du hier die Werkzeugwege.")
+        case .printer: tr("Hier erscheinen Druckstatus und Filamente.")
         }
     }
 }

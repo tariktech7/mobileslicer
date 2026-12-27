@@ -110,13 +110,15 @@ struct FTPSUploader: Sendable, RedactedPrinterClient {
         let factory = makeFactory()
         do {
             let path = try await withControl(factory: factory, protectedData: true) { control in
-                let existing = try await remoteSize(name, on: control)
+                // Never replace a file that is already on the printer; it may even be printing.
                 var path = name
-                if existing == .bytes(total) {
-                    path = uniqueName(for: name)
-                    guard try await remoteSize(path, on: control) == .missing else {
-                        throw PrinterConnectionError.uploadNotConfirmed
-                    }
+                var number = 1
+                var existing = try await remoteSize(path, on: control)
+                while case .bytes = existing {
+                    number += 1
+                    path = number < 50 ? numbered(name, number) : numbered(name, UUID().uuidString.lowercased())
+                    guard number <= 50 else { throw PrinterConnectionError.uploadNotConfirmed }
+                    existing = try await remoteSize(path, on: control)
                 }
                 let port = try await passivePort(control)
                 let data = factory(host, port, trust)
@@ -265,9 +267,9 @@ struct FTPSUploader: Sendable, RedactedPrinterClient {
         guard size == .bytes(total) else { throw PrinterConnectionError.uploadNotConfirmed }
     }
 
-    private func uniqueName(for name: String) -> String {
+    private func numbered(_ name: String, _ addition: any CustomStringConvertible) -> String {
         let suffix = name.lowercased().hasSuffix(".gcode.3mf") ? ".gcode.3mf" : ".3mf"
-        return String(name.dropLast(suffix.count)) + "-" + UUID().uuidString.lowercased() + String(name.suffix(suffix.count))
+        return String(name.dropLast(suffix.count)) + " \(addition)" + String(name.suffix(suffix.count))
     }
 
     private func expectStore(_ reply: FTPReply, _ expected: [Int]) throws {

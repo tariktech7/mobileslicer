@@ -224,7 +224,11 @@ public enum OrcaViewportBridge {
 
 /// Platzhalter, solange MobileSlicerApp ohne gelinkte Kern-Archive gebaut wird (z. B. `app/check.sh`).
 public enum OrcaViewportBridge {
+    #if MS_SCREENS
+    public static let isAvailable = true
+    #else
     public static let isAvailable = false
+    #endif
 
     public static func setBackground(_ paused: Bool) {}
     public static func glCreated() {}
@@ -264,6 +268,8 @@ public enum OrcaCoreFactory {
         #if MS_WITH_ORCA_CORE
         Task { @MainActor in _ = ThumbnailLifecycle.observe }
         return OrcaCoreTransport(logger: logger)
+        #elseif MS_SCREENS
+        return ReplayTransport()
         #else
         return nil
         #endif

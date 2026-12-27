@@ -27,7 +27,31 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
     case printStartUnconfirmed
     case httpStatus(Int)
 
-    public var errorDescription: String? {
+    /// The app stores the language chosen by the user under this key.
+    public var errorDescription: String? { UserDefaults.standard.string(forKey: "language") == "de" ? german : english }
+
+    private var english: String {
+        switch self {
+        case .unreachable: "The printer cannot be reached."
+        case .invalidAccessCode: "The access code or API key was rejected."
+        case .certificateUntrusted: "The printer's certificate was not confirmed."
+        case .certificateChanged: "The printer's certificate has changed."
+        case .authorizationRequired: "The printer does not accept this command from this app. Please do it on the printer itself."
+        case .storageFull: "The printer's storage is full."
+        case .storageUnavailable: "No usable storage. Is there a USB drive or memory card in the printer?"
+        case .ftpsSessionRejected: "The printer rejected the TLS session of the FTPS data channel."
+        case .cancelled: "The action was canceled."
+        case .busy: "Another action is still running."
+        case .invalidFile: "The selected file or file name is invalid."
+        case .uploadNotConfirmed: "There is no confirmed upload for this file."
+        case .invalidResponse: "The printer's answer is invalid."
+        case .commandRejected: "The printer rejected the command."
+        case .printStartUnconfirmed: "The start of the print is not confirmed. Please check the printer."
+        case .httpStatus(let code): "The printer answered with HTTP \(code)."
+        }
+    }
+
+    private var german: String {
         switch self {
         case .unreachable: "Der Drucker ist nicht erreichbar."
         case .invalidAccessCode: "Der Zugangscode oder API-Schlüssel wurde abgelehnt."

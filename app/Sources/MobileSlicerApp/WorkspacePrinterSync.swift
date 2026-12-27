@@ -143,12 +143,13 @@ extension Workspace {
             printerReview = nil
             area = .settings
         case .mapFilaments:
-            if review.purpose == .slice { resumeSlicing = true } else { area = .printer }
+            if review.purpose == .slice || review.purpose == .send { resumeSlicing = true } else { area = .printer }
             pendingPrinterAction = .filaments
             printerReview = nil
         case .keepProject:
-            if review.purpose == .slice || review.purpose == .export {
+            if [.slice, .export, .send].contains(review.purpose) {
                 guard review.sameSetup(as: printerSync.selected) else { throw PrinterSyncIssue.changedReading }
+                acceptedReview = review
             }
             pendingPrinterAction = review.purpose
             printerReview = nil
@@ -161,7 +162,7 @@ extension Workspace {
             defer { writingPrinterSettings = false }
             let updated = try await engine.applyInstalledBed(bed.value, expected: review.project)
             updateAfterPrinterSync(updated)
-            recheckSlice = review.purpose == .slice
+            recheckSlice = review.purpose == .slice || review.purpose == .send
             printerReview = nil
         case .adoptFilaments(let rows):
             guard review.sameSetup(as: printerSync.selected) else { throw PrinterSyncIssue.changedReading }
@@ -198,6 +199,7 @@ extension Workspace {
             if resume { await startSlice() }
             if action == .slice { await startSlice(checked: true) }
             if action == .export { await exportSliced3MF(checked: true) }
+            if action == .send { await startSending(checked: true) }
             if action == .filaments { _ = await needsPrinterReview(.filaments) }
         }
     }

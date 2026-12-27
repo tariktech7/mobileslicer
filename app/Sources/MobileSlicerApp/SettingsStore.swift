@@ -160,8 +160,9 @@ final class SettingsStore {
         guard let presets else { return nil }
         switch kind {
         case .printer:
-            guard let diameter = presets.printer.nozzleDiameter else { return presets.printer.label }
-            return presets.printer.label + " · " + diameter.formatted(.number.locale(Locale(identifier: "de_DE"))) + " mm"
+            // Most profiles already carry the nozzle in their name.
+            guard let diameter = presets.printer.nozzleDiameter, !presets.printer.label.contains("nozzle") else { return presets.printer.label }
+            return presets.printer.label + " · " + diameter.formatted(.number.locale(AppLanguage.current.locale)) + " mm"
         case .filament:
             return presets.filaments.isEmpty ? presets.filament.label : presets.filaments.map(\.label).joined(separator: ", ")
         case .process: return presets.print.label

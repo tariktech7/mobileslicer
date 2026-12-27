@@ -28,14 +28,18 @@ public enum SettingsMode: String, Decodable, CaseIterable, Sendable {
 
 public struct ProcessLayout: Decodable, Sendable {
     public struct Page: Decodable, Identifiable, Sendable {
-        public let title, sourceTitle: String
+        let german, sourceTitle: String
         public let groups: [Group]
+        public var title: String { AppLanguage.current == .german ? german : sourceTitle }
+        private enum CodingKeys: String, CodingKey { case german = "title", sourceTitle, groups }
         public var id: String { sourceTitle }
     }
 
     public struct Group: Decodable, Identifiable, Sendable {
-        public let title, sourceTitle: String
+        let german, sourceTitle: String
         public let options: [Option]
+        public var title: String { AppLanguage.current == .german ? german : sourceTitle }
+        private enum CodingKeys: String, CodingKey { case german = "title", sourceTitle, options }
         public var id: String { sourceTitle }
     }
 
@@ -102,10 +106,10 @@ public struct ProcessFavorites: Equatable, Sendable {
         "sparse_infill_pattern", "enable_support", "support_type", "brim_type", "seam_position"
     ]
     public static let names = [
-        "layer_height": "Schichthöhe", "wall_loops": "Wände", "top_shell_layers": "Deckschichten",
-        "bottom_shell_layers": "Bodenschichten", "sparse_infill_density": "Füllung",
-        "sparse_infill_pattern": "Füllmuster", "enable_support": "Stützen", "support_type": "Stützentyp",
-        "brim_type": "Haftung", "seam_position": "Naht"
+        "layer_height": tr("Schichthöhe"), "wall_loops": tr("Wände"), "top_shell_layers": tr("Deckschichten"),
+        "bottom_shell_layers": tr("Bodenschichten"), "sparse_infill_density": tr("Füllung"),
+        "sparse_infill_pattern": tr("Füllmuster"), "enable_support": tr("Stützen"), "support_type": tr("Stützentyp"),
+        "brim_type": tr("Haftung"), "seam_position": tr("Naht")
     ]
     public private(set) var keys: [String]
 

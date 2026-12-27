@@ -115,7 +115,7 @@ extension EngineClient {
     public func cut(height: Double, upper: Bool, lower: Bool, asParts: Bool) async throws -> Project {
         guard height.isFinite, upper || lower else { throw EngineError.invalidArgument }
         let plane: CutPlane = try await call("gizmo.cut_set", ["z": .number(height)])
-        guard plane.valid else { throw EngineError.core("Auf dieser Höhe ist kein Schnitt möglich.") }
+        guard plane.valid else { throw EngineError.core(tr("Auf dieser Höhe ist kein Schnitt möglich.")) }
         return try await call("gizmo.cut_perform", [
             "keep_upper": .bool(upper), "keep_lower": .bool(lower), "keep_as_parts": .bool(asParts)
         ])
