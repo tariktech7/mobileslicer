@@ -110,12 +110,14 @@ struct PrinterDeckSpoolsSection: View {
             Circle()
                 .fill(fill)
                 .padding(6)
-                .overlay(Circle().strokeBorder(.black.opacity(0.18), lineWidth: 1).padding(6))
+                .overlay(Circle().strokeBorder(colors.secondary.opacity(0.45), lineWidth: 1).padding(6))
             Circle()
                 .fill(colors.background)
                 .frame(width: 14, height: 14)
         }
         .frame(width: 62, height: 62)
+        // The ring is drawn 2 points beyond the circle. The scroll view would cut it off.
+        .padding(2)
     }
 
     private func shortRemaining(_ spool: SyncSpool) -> String {

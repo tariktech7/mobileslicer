@@ -19,7 +19,8 @@ final class MakerAppTests: XCTestCase {
 
     func testAddresses() {
         XCTAssertEqual(MakerApp.bambu.store.absoluteString, "https://apps.apple.com/app/id1625671285")
-        XCTAssertEqual(MakerApp.bambu.scheme?.scheme, "bambu-handy")
-        XCTAssertEqual(MakerApp.app(forModel: "Anycubic Kobra X")?.universalLink?.absoluteString, "https://cloud-universe.anycubic.com/download/")
+        XCTAssertEqual(MakerApp.bambu.universalLinks.first?.absoluteString, "https://bambulab.com/en/bambuhandy/applink/")
+        XCTAssertTrue(MakerApp.bambu.universalLinks.allSatisfy { $0.scheme == "https" })
+        XCTAssertEqual(MakerApp.app(forModel: "Anycubic Kobra X")?.universalLinks.first?.absoluteString, "https://cloud-universe.anycubic.com/download/")
     }
 }

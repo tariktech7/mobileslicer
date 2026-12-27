@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.0.15",
+          "buildVersion": "15",
+          "date": "2026-12-27",
+          "localizedDescription": "The button for Bambu Handy opened the App Store instead of the app. It now uses the app links Bambu Lab registered for Bambu Handy.\nFinding a Bambu Lab printer in the Wi-Fi without typing its serial number is confirmed on an H2D.\nThe filament spools in the Printer tab are no longer cut off at the top, and dark spools have a visible edge.",
+          "size": 101145471,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.0.15/MobileSlicer.ipa"
+        },
+        {
           "version": "1.0.14",
           "buildVersion": "14",
           "date": "2026-12-27",
