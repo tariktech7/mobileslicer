@@ -37,6 +37,10 @@ public struct Project: Decodable, Sendable {
             public let name: String
             public let extruder: Int
             public let text, svg: Bool
+            public let type: String?
+
+            /// nil for kinds without their own entry in the app, such as precise seams.
+            public var kind: PartKind? { type.flatMap(PartKind.init(rawValue:)) }
         }
 
         public let name: String
@@ -78,6 +82,9 @@ public struct Preset: Decodable, Sendable {
     public let vendor, color, filamentType, printerModel: String?
     public let nozzleDiameter: Double?
     public let bedType: SyncBedTypes?
+
+    /// Saved by the user in the app, not shipped with Orca and not part of an opened project.
+    public var own: Bool { user && !system && !project }
 }
 
 public struct Presets: Decodable, Sendable {

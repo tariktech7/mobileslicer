@@ -11,6 +11,14 @@ final class EditorCommandTests: XCTestCase {
         XCTAssertEqual(scale.z, 1.5, accuracy: 1e-10)
     }
 
+    func testMillimetresBecomePercentages() throws {
+        // 35.2 mm at 100 % and 70.4 mm at 200 % are the same shape.
+        let percent = try TransformTool.percentages(["17,6", "70.4", "35.2"], size: [35.2, 70.4, 35.2], scale: [100, 200, 100])
+        XCTAssertEqual(percent.compactMap(Double.init), [50, 200, 100])
+        XCTAssertThrowsError(try TransformTool.percentages(["0", "1", "1"], size: [1, 1, 1], scale: [100, 100, 100]))
+        XCTAssertThrowsError(try TransformTool.percentages(["1", "1", "1"], size: [0, 1, 1], scale: [100, 100, 100]))
+    }
+
     func testTransformsRejectInvalidValues() {
         for invalid in ["NaN", "inf", "0", "-1", "abc"] {
             XCTAssertThrowsError(try TransformTool.scale.values([invalid, "100", "100"], initial: [100, 100, 100],

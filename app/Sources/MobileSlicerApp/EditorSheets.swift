@@ -12,6 +12,7 @@ struct EditorSheetView: View {
         NavigationStack {
             Group {
                 switch panel {
+                case .add: EditorAddView(model: model)
                 case .objects: EditorObjectList(model: model) { dismiss() }
                 case .plates: EditorPlateList(model: model)
                 case .more: EditorMoreView(model: model)
@@ -43,6 +44,7 @@ struct EditorSheetView: View {
 
     private var title: String {
         switch panel {
+        case .add: tr("Hinzufügen")
         case .objects: tr("Objekte")
         case .plates: tr("Platten")
         case .more: tr("Werkzeuge")
@@ -69,6 +71,119 @@ private struct CommandLabel: View {
     }
 }
 
+extension PartKind {
+    var title: String {
+        switch self {
+        case .part: tr("Teil")
+        case .negative: tr("Negativteil")
+        case .modifier: tr("Modifikator")
+        case .supportBlocker: tr("Stützen verhindern")
+        case .supportEnforcer: tr("Stützen erzwingen")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .part: "puzzlepiece"
+        case .negative: "minus.circle"
+        case .modifier: "slider.horizontal.3"
+        case .supportBlocker: "nosign"
+        case .supportEnforcer: "checkmark.shield"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .part: tr("Wird mit dem Objekt zusammen gedruckt.")
+        case .negative: tr("Schneidet seine Form aus dem Objekt heraus.")
+        case .modifier: tr("Gibt dem Bereich eigene Einstellungen. Wähle ihn danach in den Einstellungen unter „Global“ aus.")
+        case .supportBlocker: tr("In diesem Bereich entstehen keine Stützen.")
+        case .supportEnforcer: tr("In diesem Bereich entstehen immer Stützen.")
+        }
+    }
+}
+
+extension PrimitiveShape {
+    var title: String {
+        switch self {
+        case .cube: tr("Würfel")
+        case .cylinder: tr("Zylinder")
+        case .sphere: tr("Kugel")
+        case .cone: tr("Kegel")
+        case .disc: tr("Scheibe")
+        case .torus: tr("Ring")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .cube: "cube"
+        case .cylinder: "cylinder"
+        case .sphere: "circle.fill"
+        case .cone: "cone"
+        case .disc: "circle"
+        case .torus: "circle.circle"
+        }
+    }
+}
+
+extension Workspace {
+    /// The selected part, nil when a whole object is selected.
+    func part(_ target: Selection) -> Project.Object.Volume? {
+        guard let project, project.objects.indices.contains(target.obj),
+              project.objects[target.obj].volumes.indices.contains(target.vol) else { return nil }
+        return project.objects[target.obj].volumes[target.vol]
+    }
+}
+
+/// Shapes and files, as a new object or as a part of the selected one.
+@MainActor
+private struct EditorAddView: View {
+    let model: Workspace
+    /// nil adds a new object.
+    @State private var kind: PartKind?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let colors = Palette(scheme: scheme)
+        List {
+            if let target = model.editTarget, let object = model.project?.objects[target.obj] {
+                Section {
+                    Picker(tr("Hinzufügen als"), selection: $kind) {
+                        Text(tr("Neues Objekt")).tag(PartKind?.none)
+                        ForEach(PartKind.allCases) { Text($0.title).tag(PartKind?.some($0)) }
+                    }.frame(minHeight: 44)
+                } footer: {
+                    if let kind { Text(kind.explanation + "\n" + tr("Gehört zu „\(object.name)“ und erscheint daneben. Zieh es an die richtige Stelle, die Höhe änderst du mit „Bewegen“.")) }
+                }
+            }
+            Section(tr("Form")) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    ForEach(PrimitiveShape.allCases) { shape in
+                        Button { Task { await model.addShape(shape, as: kind) } } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: shape.symbol).font(.system(size: 26)).foregroundStyle(colors.accent).frame(height: 32)
+                                Text(shape.title).font(.subheadline).foregroundStyle(colors.ink).lineLimit(1).minimumScaleFactor(0.8)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 80)
+                            .background(colors.control, in: RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.vertical, 6)
+            }
+            Section(tr("Datei")) {
+                Button { Task { await model.chooseFile(as: kind) } } label: {
+                    CommandLabel(title: kind == nil ? tr("Datei importieren") : tr("Eigene Datei als Teil laden"), icon: "square.and.arrow.down")
+                }
+            }
+        }
+        .disabled(!model.editingAvailable)
+        // With an object selected the shape is usually meant for it.
+        .onAppear { kind = model.editTarget == nil ? nil : .negative }
+    }
+}
+
 @MainActor
 private struct EditorMoreView: View {
     let model: Workspace
@@ -78,6 +193,7 @@ private struct EditorMoreView: View {
     var body: some View {
         List {
             Section(tr("Projekt")) {
+                Button { model.editor.panel = .add } label: { CommandLabel(title: tr("Form oder Teil hinzufügen"), icon: "plus") }
                 command(tr("Projekt sichern (3MF)"), "square.and.arrow.down") { dismiss(); await model.saveProject() }
                     .disabled(model.project?.objects.isEmpty != false)
                 Button { model.editor.panel = .filaments } label: { CommandLabel(title: tr("Filamente"), icon: "paintpalette") }
@@ -113,6 +229,15 @@ private struct EditorMoreView: View {
                             }
                         }
                     } label: { CommandLabel(title: tr("Spiegeln"), icon: "arrow.left.and.right") }
+                    if let target = model.editTarget, let part = model.part(target) {
+                        Menu {
+                            ForEach(PartKind.allCases) { kind in
+                                Button {
+                                    Task { if await model.editProject({ try await $0.changeKind(of: target, to: kind) }) { dismiss() } }
+                                } label: { Label(kind.title, systemImage: part.kind == kind ? "checkmark" : kind.symbol) }
+                            }
+                        } label: { CommandLabel(title: tr("Art des Teils ändern"), icon: "arrow.triangle.2.circlepath") }
+                    }
                     command(tr("Duplizieren"), "plus.square.on.square") { if await model.editProject({ try await $0.duplicateSelection() }) { dismiss() } }
                     command(tr("In Teile aufteilen"), "puzzlepiece") {
                         guard let current = model.editTarget else { return }

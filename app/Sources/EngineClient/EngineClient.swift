@@ -217,6 +217,18 @@ public final class EngineClient: Sendable {
     public func savePreset(_ type: PresetKind, name: String, toProject: Bool = false) async throws -> Presets {
         try await call("presets.save", ["type": .string(type.rawValue), "name": .string(name), "to_project": .bool(toProject)])
     }
+    public struct NameCheck: Decodable, Sendable {
+        public enum Level: String, Decodable, Sendable { case ok, warning, error }
+        public let level: Level
+        public let info: String
+    }
+    public func checkPresetName(_ type: PresetKind, name: String) async throws -> NameCheck {
+        try await call("presets.validate_name", ["type": .string(type.rawValue), "name": .string(name)])
+    }
+    /// Deletes the selected profile. Orca then selects the one it was made from.
+    public func deleteSelectedPreset(_ type: PresetKind) async throws -> Presets {
+        try await call("presets.delete", ["type": .string(type.rawValue)])
+    }
     public func schema() async throws -> [String: SettingDefinition] { try await call("config.schema") }
     public func settings(_ type: PresetKind) async throws -> Settings {
         try await call("config.get", ["type": .string(type.rawValue)])

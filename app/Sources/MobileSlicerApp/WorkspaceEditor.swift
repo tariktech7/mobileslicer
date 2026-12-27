@@ -12,6 +12,9 @@ final class EditorState {
         var axis = TransformAxis.x
         var editedAxis = TransformAxis.x
         var locked = true
+        /// Size in millimetres. Only known while nothing is turned, otherwise the axes do not match.
+        var size: [Double]?
+        var millimetres = false
     }
 
     var busy = false
@@ -30,10 +33,12 @@ final class EditorState {
     var changedSinceSlice = false
     var problem: String?
     var panel: EditorSheet?
+    /// The next chosen file becomes this kind of part of the selected object.
+    var partImport: PartKind?
 }
 
 enum EditorSheet: String, Identifiable {
-    case objects, plates, more, filaments, legend, calibration
+    case add, objects, plates, more, filaments, legend, calibration
     var id: String { rawValue }
 }
 
@@ -86,7 +91,11 @@ extension Workspace {
             lastSlice = nil
             editor.preview = nil
         }
+        // Parts are numbered, so the settings of a single part could now point to another one.
+        let names: (Project?) -> [[String]] = { $0?.objects.map { [$0.name] + $0.volumes.map { ($0.type ?? "") + $0.name } } ?? [] }
+        let changedParts = names(project) != names(result)
         project = result
+        if changedParts, settings.scope != nil { settings.projectChanged() }
         renderToken &+= 1
     }
 
@@ -105,10 +114,10 @@ extension Workspace {
                 if let plate = hit.plate, plate >= 0, project?.currentPlate != plate {
                     await editProject(changed: false) { engine in
                         _ = try await engine.selectPlate(plate)
-                        return try await engine.select(hit.selection.map { [$0] } ?? [])
+                        return try await engine.select(hit.selection(in: project).map { [$0] } ?? [])
                     }
                 } else {
-                    await selectEditorItem(hit.selection)
+                    await selectEditorItem(hit.selection(in: project))
                 }
             }
         } catch { editor.problem = error.localizedDescription }
@@ -139,11 +148,56 @@ extension Workspace {
         editor.problem = nil
         defer { editor.busy = false }
         do {
-            let values = tool.initial(try await engine.absoluteTransform(target))
+            let current = try await engine.absoluteTransform(target)
+            let values = tool.initial(current)
             guard values.count == 3 else { throw EngineError.invalidResponse }
-            editor.transform = EditorState.TransformDraft(tool: tool, target: target, initial: values,
-                                                          fields: values.map(Self.editNumber))
+            var draft = EditorState.TransformDraft(tool: tool, target: target, initial: values, fields: values.map(Self.editNumber))
+            if tool == .scale, current.size.count == 3, current.size.allSatisfy({ $0 > 0 }) {
+                let whole = target.vol < 0 ? current
+                    : try await engine.absoluteTransform(Selection(object: target.obj, instance: target.inst))
+                if (current.rotation + whole.rotation).allSatisfy({ abs($0) < 0.01 }) { draft.size = current.size }
+                // A shape is made to a size, a finished model is enlarged.
+                if target.vol >= 0, let size = draft.size { draft.millimetres = true; draft.fields = size.map(Self.editNumber) }
+            }
+            editor.transform = draft
         } catch { editor.problem = error.localizedDescription }
+    }
+
+    func setScaleUnit(millimetres: Bool) {
+        guard let draft = editor.transform, draft.millimetres != millimetres, let size = draft.size else { return }
+        editor.transform?.millimetres = millimetres
+        editor.transform?.fields = (millimetres ? size : draft.initial).map(Self.editNumber)
+    }
+
+    /// Adds one of Orca's shapes, as an object of its own or as a part of the selected object.
+    func addShape(_ shape: PrimitiveShape, as kind: PartKind?) async {
+        if let kind {
+            guard let target = editTarget else { return }
+            if await editProject({ try await $0.addShape(shape, as: kind, to: target) }) { editor.panel = nil }
+        } else if await editProject({ try await $0.addShape(shape) }) {
+            editor.panel = nil
+        }
+    }
+
+    /// Closes the open sheet first, because iOS shows only one at a time.
+    func chooseFile(as kind: PartKind?) async {
+        editor.panel = nil
+        await dialogs.untilNoSheet()
+        editor.partImport = kind
+        choosing = true
+    }
+
+    func importPart(_ url: URL, as kind: PartKind) async {
+        guard ModelFormat(file: url) != nil else {
+            problem = EngineError.invalidFile.errorDescription
+            return
+        }
+        guard await readyForFile(), let target = editTarget else { return }
+        do {
+            let file = try await Self.localCopy(of: url)
+            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            await editProject { try await $0.addPart(file, as: kind, to: target) }
+        } catch { problem = tr("Die Datei konnte nicht gelesen werden: \(error.localizedDescription)") }
     }
 
     func finishTransform() async {
@@ -152,7 +206,11 @@ extension Workspace {
             return
         }
         do {
-            let values = try draft.tool.values(draft.fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
+            var fields = draft.fields
+            if draft.millimetres, let size = draft.size {
+                fields = try TransformTool.percentages(fields, size: size, scale: draft.initial)
+            }
+            let values = try draft.tool.values(fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
             if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
                 editor.transform = nil
             }

@@ -97,7 +97,8 @@ final class SettingsStore {
     func selectPreset(_ kind: PresetKind, name: String, slot: Int?) async throws {
         guard let engine, !busy else { throw EngineError.unavailable }
         busy = true
-        defer { busy = false }
+        if kind == .process { EngineDialogCenter.chosenProcess.withLock { $0 = name } }
+        defer { busy = false; EngineDialogCenter.chosenProcess.withLock { $0 = nil } }
         let result = try await engine.selectPreset(kind, name: name, slot: slot)
         if result.canceled == true { throw CancellationError() }
         contentRevision &+= 1
@@ -107,6 +108,30 @@ final class SettingsStore {
             projectChanged()
             throw error
         }
+    }
+
+    /// The process has edits that are not saved in a profile yet.
+    var processChanged: Bool { global?.dirty.isEmpty == false }
+    var ownProcess: Bool { presets?.print.own == true }
+
+    /// The values stay as they are, so a sliced plate stays valid.
+    func saveProcess(name: String) async throws {
+        guard let engine, !busy else { throw EngineError.unavailable }
+        busy = true
+        defer { busy = false }
+        presets = try await engine.savePreset(.process, name: name)
+        problem = nil
+        try await refresh(engine)
+    }
+
+    func deleteOwnProcess() async throws {
+        guard let engine, !busy, ownProcess else { throw EngineError.unavailable }
+        busy = true
+        defer { busy = false }
+        let result = try await engine.deleteSelectedPreset(.process)
+        if result.canceled == true { throw EngineError.core(tr("Das Profil konnte nicht gelöscht werden.")) }
+        contentRevision &+= 1
+        try await refresh(engine)
     }
 
     func setMode(_ mode: SettingsMode) async {

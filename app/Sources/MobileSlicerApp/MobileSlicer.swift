@@ -487,11 +487,17 @@ private struct WorkspaceView: View {
             }
         }
         .sheet(isPresented: $model.choosing) {
-            ModelFilePicker(multiple: model.area == .edit && model.project?.objects.isEmpty == false) { urls in
+            ModelFilePicker(multiple: model.editor.partImport == nil && model.area == .edit && model.project?.objects.isEmpty == false) { urls in
                 model.choosing = false
-                Task { await model.importChosen(urls) }
+                let part = model.editor.partImport
+                model.editor.partImport = nil
+                Task {
+                    if let part, let file = urls.first { await model.importPart(file, as: part) }
+                    else { await model.importChosen(urls) }
+                }
             } cancel: {
                 model.choosing = false
+                model.editor.partImport = nil
             }
             .ignoresSafeArea()
         }
@@ -819,7 +825,7 @@ private struct WorkspaceView: View {
                 Button { model.editor.panel = .calibration } label: {
                     Label(tr("Drucker kalibrieren"), systemImage: "slider.horizontal.3").frame(minHeight: 44)
                 }.disabled(!model.editingAvailable)
-                Button { model.choosing = true } label: {
+                Button { model.editor.partImport = nil; model.choosing = true } label: {
                     Label(tr("Importieren"), systemImage: "plus").font(.headline)
                         .frame(maxWidth: 480, minHeight: 52)
                         .foregroundStyle(colors.onAccent)

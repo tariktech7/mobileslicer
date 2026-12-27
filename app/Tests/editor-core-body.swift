@@ -96,6 +96,76 @@
             step("       fehler=\(tracker.errors) gewicht=\(tracker.lastResult?.weight ?? 0)")
             return tracker.errors.isEmpty && (tracker.lastResult?.weight ?? 0) > 0
         }
+        // Shapes: as an object, as a negative part, as a modifier. The weight shows whether the slicer uses them.
+        func weight() async throws -> Double {
+            tracker.reset()
+            guard try await engine.slice(plate: 0) == .started,
+                  tracker.doneSem.wait(timeout: .now() + 50) == .success, tracker.errors.isEmpty else { fail("Slicen: \(tracker.errors)") }
+            return tracker.lastResult?.weight ?? 0
+        }
+        /// Makes the part 10 mm large and puts it in the middle of the 20 mm cube.
+        func center(_ part: Selection) async throws {
+            let size = try await engine.absoluteTransform(part)
+            let percent = try TransformTool.percentages(["10", "10", "10"], size: size.size, scale: size.scale.map { $0 * 100 })
+            let values = try TransformTool.scale.values(percent, initial: size.scale.map { $0 * 100 }, axis: .x, locked: false)
+            _ = try await engine.applyTransform(part, tool: .scale, values: values)
+            let body = try await engine.absoluteTransform(Selection(object: 0, instance: 0, volume: 0))
+            _ = try await engine.applyTransform(part, tool: .move, values: SIMD3(body.offset[0], body.offset[1], body.offset[2]))
+            let now = try await engine.absoluteTransform(part)
+            guard now.size.allSatisfy({ near($0, 10) }) else { fail("Größe in mm: \(now.size)") }
+        }
+        for shape in PrimitiveShape.allCases {
+            await attempt("Form als Objekt: \(shape.rawValue)") {
+                _ = try await engine.discardProject()
+                let added = try await engine.addShape(shape)
+                return added.objects.count == 1 && added.objects[0].facets > 0 && added.selection.first?.obj == 0
+            }
+        }
+        await attempt("Negativteil, Modifikator und andere Arten") {
+            _ = try await engine.discardProject()
+            _ = try await engine.open(stlURL)
+            // Full infill: otherwise the walls around the hole weigh more than the infill they replace.
+            _ = try await engine.set(.process, key: "sparse_infill_density", value: .scalar("100%"))
+            let solid = try await weight()
+            var state = try await engine.addShape(.cube, as: .negative, to: item)
+            guard state.objects[0].volumes.count == 2, state.objects[0].volumes[1].kind == .negative,
+                  state.selection.count == 1, state.selection[0].vol == 1 else { step("       \(state.selection) \(state.objects)"); return false }
+            let part = Selection(object: 0, instance: 0, volume: 1)
+            try await center(part)
+            let hollow = try await weight()
+            for kind in PartKind.allCases {
+                state = try await engine.changeKind(of: part, to: kind)
+                guard state.objects[0].volumes[1].kind == kind else { step("       \(kind): \(state.objects[0].volumes)"); return false }
+            }
+            _ = try await engine.changeKind(of: part, to: .modifier)
+            _ = try await engine.reset(.process, key: "sparse_infill_density")
+            let light = try await weight()
+            _ = try await engine.setObjectSetting(Selection(object: 0, volume: 1), key: "sparse_infill_density", value: .scalar("100%"))
+            let dense = try await weight()
+            step("       voll=\(solid) negativ=\(hollow) leicht=\(light) modifikator=\(dense)")
+            _ = try await engine.select([part])
+            let deleted = try await engine.deleteSelection()
+            return hollow < solid - 0.1 && dense > light + 0.1 && deleted.objects[0].volumes.count == 1
+        }
+        await attempt("Erstes Teil nachträglich zum Negativteil machen") {
+            _ = try await engine.discardProject()
+            _ = try await engine.open(stlURL)
+            let added = try await engine.addShape(.cylinder, as: .part, to: item)
+            let part = Selection(object: 0, instance: 0, volume: 1)
+            let body = try await engine.absoluteTransform(Selection(object: 0, instance: 0, volume: 0))
+            _ = try await engine.applyTransform(part, tool: .move, values: SIMD3(body.offset[0], body.offset[1], body.offset[2]))
+            let both = try await weight()
+            _ = try await engine.changeKind(of: Selection(object: 0, instance: 0, volume: 0), to: .negative)
+            let cut = try await weight()
+            step("       teile=\(added.objects[0].volumes.count) zusammen=\(both) ausgeschnitten=\(cut)")
+            return cut < both - 0.1
+        }
+        await attempt("Eigene Datei als Negativteil") {
+            _ = try await engine.discardProject()
+            _ = try await engine.open(stlURL)
+            let loaded = try await engine.addPart(stlURL, as: .negative, to: item)
+            return loaded.objects.count == 1 && loaded.objects[0].volumes.last?.kind == .negative
+        }
         // Painting: open every painter, change the brush, dab once in the middle of the view, erase again.
         orca_gl_resize(800, 800)
         for kind in PaintKind.allCases {

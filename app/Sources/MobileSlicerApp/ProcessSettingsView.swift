@@ -26,11 +26,13 @@ extension SettingsMode {
 struct ProcessSettingsView: View {
     private enum Sheet: Identifiable {
         case preset(PresetKind)
+        case saveProcess
         case field(ProcessSetting)
 
         var id: String {
             switch self {
             case .preset(let kind): "preset." + kind.rawValue
+            case .saveProcess: "save"
             case .field(let field): "field." + field.id
             }
         }
@@ -64,7 +66,7 @@ struct ProcessSettingsView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if !insidePage { presets }
-                        if !insidePage, sidebar || store.scope != nil { scopeMenu }
+                        if !insidePage, sidebar || store.scope != nil || project?.objects.isEmpty == false { scopeMenu }
                         if let problem = store.problem { failure(problem) }
                         if store.current != nil {
                             if !insidePage { tabSwitch }
@@ -86,6 +88,7 @@ struct ProcessSettingsView: View {
         .sheet(item: $sheet) { item in
             switch item {
             case .preset(let kind): PresetPicker(store: store, kind: kind)
+            case .saveProcess: SaveProcessView(store: store)
             case .field(let field): SettingEditor(store: store, field: field)
             }
         }
@@ -125,8 +128,33 @@ struct ProcessSettingsView: View {
                 .buttonStyle(.plain)
                 .disabled(store.busy)
             }
+            if store.current != nil {
+                Divider()
+                saveRow
+            }
         }
         .settingsCard(colors)
+    }
+
+    /// Saving always concerns the whole process, so it sits right below it.
+    private var saveRow: some View {
+        HStack(spacing: 16) {
+            if store.ownProcess, store.processChanged, let name = store.presets?.print.name {
+                Button(tr("Speichern")) { Task { await saveChanges(to: name) } }.fontWeight(.semibold)
+            }
+            Button(tr("Als eigenes Profil speichern")) { sheet = .saveProcess }
+            Spacer(minLength: 0)
+            if store.processChanged {
+                Text(tr("Geändert")).font(.footnote).foregroundStyle(colors.secondary)
+            }
+        }
+        .font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+        .padding(.horizontal, 14).frame(minHeight: 48)
+        .disabled(store.busy)
+    }
+
+    private func saveChanges(to name: String) async {
+        do { try await store.saveProcess(name: name) } catch { store.problem = error.localizedDescription }
     }
 
     private var scopeMenu: some View {
@@ -138,6 +166,15 @@ struct ProcessSettingsView: View {
                         Button(project.objects[index].name) {
                             Task { await store.chooseScope(Selection(object: index)) }
                         }
+                        // Modifiers only make sense with settings of their own.
+                        let parts = project.objects[index].volumes
+                        ForEach(parts.indices, id: \.self) { part in
+                            if parts.count > 1, parts[part].kind == .part || parts[part].kind == .modifier {
+                                Button("    " + parts[part].name, systemImage: parts[part].kind?.symbol ?? "puzzlepiece") {
+                                    Task { await store.chooseScope(Selection(object: index, volume: part)) }
+                                }
+                            }
+                        }
                     }
                 } else {
                     Text(tr("Kein Objekt geöffnet"))
@@ -145,7 +182,11 @@ struct ProcessSettingsView: View {
             }
         } label: {
             let name = store.scope.flatMap { selection in
-                project.flatMap { $0.objects.indices.contains(selection.obj) ? $0.objects[selection.obj].name : nil }
+                project.flatMap { project -> String? in
+                    guard project.objects.indices.contains(selection.obj) else { return nil }
+                    let object = project.objects[selection.obj]
+                    return object.volumes.indices.contains(selection.vol) ? object.volumes[selection.vol].name : object.name
+                }
             }
             Label(name.map { tr("Objekte · ") + $0 } ?? "Global", systemImage: "line.3.horizontal.decrease")
                 .lineLimit(1).frame(minHeight: 44)

@@ -16,6 +16,16 @@ public enum TransformTool: String, Hashable, Sendable {
         }
     }
 
+    /// Sizes in millimetres as the percentages the scale tool works with. `size` is the current size.
+    public static func percentages(_ millimetres: [String], size: [Double], scale: [Double]) throws -> [String] {
+        guard millimetres.count == 3, size.count == 3, scale.count == 3 else { throw EngineError.invalidArgument }
+        return try millimetres.indices.map { index in
+            let text = millimetres[index].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+            guard let wanted = Double(text), wanted.isFinite, wanted > 0, size[index] > 0 else { throw EngineError.invalidArgument }
+            return String(scale[index] * wanted / size[index])
+        }
+    }
+
     /// The inspector edits absolute values. Locked scale applies one ratio to
     /// the three existing scales, so existing nonuniform proportions survive.
     public func values(_ input: [String], initial: [Double], axis: TransformAxis, locked: Bool) throws -> SIMD3<Double> {
@@ -37,6 +47,21 @@ public enum TransformTool: String, Hashable, Sendable {
     }
 }
 
+/// What a part does to its object. The names are the core's.
+public enum PartKind: String, CaseIterable, Identifiable, Sendable {
+    case part, negative, modifier, supportBlocker = "support_blocker", supportEnforcer = "support_enforcer"
+    public var id: String { rawValue }
+
+    /// ModelVolumeType in libslic3r/Model.hpp
+    var number: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+}
+
+/// Orca's built-in shapes, a tenth of the plate in size.
+public enum PrimitiveShape: String, CaseIterable, Identifiable, Sendable {
+    case cube = "Cube", cylinder = "Cylinder", sphere = "Sphere", cone = "Cone", disc = "Disc", torus = "Torus"
+    public var id: String { rawValue }
+}
+
 public struct ViewportPick: Decodable, Sendable {
     public struct Face: Decodable, Sendable {
         public let obj, inst: Int
@@ -56,6 +81,14 @@ public struct ViewportPick: Decodable, Sendable {
     public var selection: Selection? {
         guard hit, let obj, obj >= 0 else { return nil }
         return Selection(object: obj, instance: inst ?? -1)
+    }
+
+    /// A tap on a negative part or modifier means that part, a tap on the model means the whole object.
+    public func selection(in project: Project?) -> Selection? {
+        guard let whole = selection, let vol, let project, project.objects.indices.contains(whole.obj),
+              project.objects[whole.obj].volumes.indices.contains(vol),
+              project.objects[whole.obj].volumes[vol].type != PartKind.part.rawValue else { return selection }
+        return Selection(object: whole.obj, instance: whole.inst, volume: vol)
     }
 }
 
@@ -124,6 +157,32 @@ extension EngineClient {
     public func split(_ target: Selection, asParts: Bool) async throws -> Project {
         try await call("object.split", ["obj": .integer(target.obj), "vol": .integer(max(0, target.vol)),
                                         "to_parts": .bool(asParts)])
+    }
+
+    public func addShape(_ shape: PrimitiveShape) async throws -> Project {
+        try await call("object.add_shape", ["shape": .string(shape.rawValue)])
+    }
+
+    /// Adds a shape to an object. Orca puts it next to the object and selects it.
+    public func addShape(_ shape: PrimitiveShape, as kind: PartKind, to target: Selection) async throws -> Project {
+        _ = try await select([Selection(object: target.obj, instance: target.inst)])
+        return try await call("menu.run", ["id": .string("add:\(kind.rawValue):\(shape.rawValue)")])
+    }
+
+    public func addPart(_ file: URL, as kind: PartKind, to target: Selection) async throws -> Project {
+        guard ModelFormat(file: file) != nil else { throw EngineError.invalidFile }
+        _ = try await select([Selection(object: target.obj, instance: target.inst)])
+        return try await call("object.load_part", ["paths": .array([.string(file.path)]), "type": .string(kind.rawValue),
+                                                  "names": .array([.string(file.lastPathComponent)])])
+    }
+
+    public func changeKind(of target: Selection, to kind: PartKind) async throws -> Project {
+        let project = try await select([target])
+        guard target.vol >= 0, project.objects.indices.contains(target.obj),
+              project.objects[target.obj].volumes.indices.contains(target.vol) else { throw EngineError.invalidArgument }
+        // The core answers a change to the same kind with nothing.
+        guard project.objects[target.obj].volumes[target.vol].kind != kind else { return project }
+        return try await call("menu.run", ["id": .string("type:\(kind.number)")])
     }
 
     public func assignFilament(_ number: Int, to target: Selection) async throws -> Project {

@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import os
 import EngineClient
 
 struct DialogButton: Identifiable, Sendable {
@@ -25,6 +26,8 @@ struct PendingEngineDialog: Identifiable, Sendable {
 /// Blockiert ausschließlich den aufrufenden Worker-Thread (nie MainActor / Zeichenthread).
 @Observable @MainActor
 final class EngineDialogCenter {
+    /// The process profile the user has just tapped. Its question about unsaved edits then offers it unchanged first.
+    nonisolated static let chosenProcess = OSAllocatedUnfairLock<String?>(initialState: nil)
     private(set) var active: PendingEngineDialog?
     /// The slicing thread can ask while a command is waiting for its own answer. Each one needs a reply or it hangs.
     private var waiting: [PendingEngineDialog] = []
@@ -135,11 +138,13 @@ final class EngineDialogCenter {
                 // Button-IDs nur intern fuer dieses Dialog-Objekt
                 let idCancel = 0, idDiscard = 1, idTransfer = 2, idSave = 3
                 var buttons: [DialogButton] = []
-                if canTransfer { buttons.append(DialogButton(id: idTransfer, label: tr("Änderungen mitnehmen"), prominent: true)) }
+                let unchanged = !newPreset.isEmpty && Self.chosenProcess.withLock { $0 } == newPreset
+                if unchanged { buttons.append(DialogButton(id: idDiscard, label: tr("„\(newPreset)“ unverändert verwenden"), prominent: true)) }
+                if canTransfer { buttons.append(DialogButton(id: idTransfer, label: tr("Änderungen mitnehmen"), prominent: !unchanged)) }
                 // Orca's own profiles are read-only, so the changes go into a profile of their own.
                 let ownName = presetName.hasSuffix(tr(" - Angepasst")) ? presetName : presetName + tr(" - Angepasst")
-                if canSave { buttons.append(DialogButton(id: idSave, label: tr("Als eigenes Profil speichern"), prominent: !canTransfer)) }
-                buttons.append(DialogButton(id: idDiscard, label: tr("Änderungen verwerfen")))
+                if canSave { buttons.append(DialogButton(id: idSave, label: tr("Als eigenes Profil speichern"), prominent: !canTransfer && !unchanged)) }
+                if !unchanged { buttons.append(DialogButton(id: idDiscard, label: tr("Änderungen verwerfen"))) }
                 buttons.append(DialogButton(id: idCancel, label: tr("Abbrechen")))
                 let count = optionCount == 1 ? tr("eine Einstellung") : optionCount > 0 ? tr("\(optionCount) Einstellungen") : tr("Einstellungen")
                 let target = newPreset.isEmpty ? tr("das Profil wechselst") : tr("zu „\(newPreset)“ wechselst")

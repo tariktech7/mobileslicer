@@ -13,6 +13,7 @@ struct EditorToolsView: View {
                 tool(tr("Bewegen"), "arrow.up.and.down.and.arrow.left.and.right") { await model.beginTransform(.move) }
                 tool(tr("Drehen"), "rotate.right") { await model.beginTransform(.rotate) }
                 tool(tr("Skalieren"), "arrow.up.left.and.arrow.down.right") { await model.beginTransform(.scale) }
+                entry(tr("Hinzufügen"), "plus") { model.editor.panel = .add }
                 tool(tr("Ablegen"), "square.on.square") { await model.openEditorGizmo(.lay) }
                 tool(tr("Schneiden"), "scissors") { await model.openEditorGizmo(.cut) }
                 Menu {
@@ -21,7 +22,7 @@ struct EditorToolsView: View {
                     }
                 } label: { toolLabel(tr("Malen"), "paintbrush") }.accessibilityLabel(tr("Malen"))
             } else {
-                entry(tr("Hinzufügen"), "plus") { model.choosing = true }
+                entry(tr("Hinzufügen"), "plus") { model.editor.panel = .add }
                 tool(tr("Anordnen"), "square.grid.2x2") {
                     let plate = model.project?.currentPlate ?? 0
                     await model.editProject { try await $0.arrange(plate: plate) }
@@ -45,9 +46,10 @@ struct EditorToolsView: View {
                             tool(tr("Bewegen"), "arrow.up.and.down.and.arrow.left.and.right") { await model.beginTransform(.move) }
                             tool(tr("Drehen"), "rotate.right") { await model.beginTransform(.rotate) }
                             tool(tr("Skalieren"), "arrow.up.left.and.arrow.down.right") { await model.beginTransform(.scale) }
+                            entry(tr("Hinzufügen"), "plus") { model.editor.panel = .add }
                             entry(tr("Mehr"), "ellipsis") { model.editor.panel = .more }
                         } else {
-                            entry(tr("Hinzufügen"), "plus") { model.choosing = true }
+                            entry(tr("Hinzufügen"), "plus") { model.editor.panel = .add }
                             entry(tr("Platten"), "square.stack") { model.editor.panel = .plates }
                             entry(tr("Objekte"), "list.bullet") { model.editor.panel = .objects }
                             entry(tr("Mehr"), "ellipsis") { model.editor.panel = .more }
@@ -90,7 +92,7 @@ struct EditorInspector: View {
         VStack(alignment: .leading, spacing: 6) {
             if let draft = editor.transform {
                 let name: String = switch draft.tool { case .move: tr("Bewegen"); case .rotate: tr("Drehen"); case .scale: tr("Skalieren") }
-                let unit: String = switch draft.tool { case .move: "mm"; case .rotate: "°"; case .scale: "%" }
+                let unit: String = switch draft.tool { case .move: "mm"; case .rotate: "°"; case .scale: draft.millimetres ? "mm" : "%" }
                 Text(name).font(.headline)
                 Picker(tr("Achse"), selection: Binding(get: { draft.axis }, set: { editor.transform?.axis = $0 })) {
                     ForEach(TransformAxis.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -109,7 +111,14 @@ struct EditorInspector: View {
                     .focused($fieldFocused).submitLabel(.done)
                     .onSubmit { fieldFocused = false; Task { await model.finishTransform() } }
                     .frame(minHeight: 44).accessibilityLabel(tr("Achse \(draft.axis.title) in \(unit)"))
-                    Text(unit).foregroundStyle(.secondary).frame(minWidth: 26, alignment: .leading)
+                    if draft.tool == .scale, draft.size != nil {
+                        Picker(tr("Einheit"), selection: Binding(get: { draft.millimetres }, set: { model.setScaleUnit(millimetres: $0) })) {
+                            Text("%").tag(false)
+                            Text("mm").tag(true)
+                        }.pickerStyle(.segmented).frame(width: 110)
+                    } else {
+                        Text(unit).foregroundStyle(.secondary).frame(minWidth: 26, alignment: .leading)
+                    }
                 }
                 if draft.tool == .scale {
                     Toggle(tr("Proportionen sperren"), isOn: Binding(get: { draft.locked }, set: { editor.transform?.locked = $0 }))
@@ -174,9 +183,9 @@ struct EditorObjectList: View {
                         }
                         if object.volumes.count > 1 {
                             ForEach(object.volumes.indices, id: \.self) { part in
-                                row(object.volumes[part].name,
+                                row(object.volumes[part].name, detail: object.volumes[part].kind.flatMap { $0 == .part ? nil : $0.title },
                                     selection: Selection(object: index, instance: instanceIndex(object, plate: project.currentPlate), volume: part),
-                                    icon: "puzzlepiece")
+                                    icon: object.volumes[part].kind?.symbol ?? "puzzlepiece")
                             }
                         }
                     }
@@ -193,7 +202,7 @@ struct EditorObjectList: View {
         object.instances.firstIndex { $0.plate == plate } ?? 0
     }
 
-    private func row(_ name: String, selection: Selection, icon: String) -> some View {
+    private func row(_ name: String, detail: String? = nil, selection: Selection, icon: String) -> some View {
         let active = model.project?.selection.contains { item in
             item == selection || (selection.inst < 0 && selection.vol < 0 && selection.obj == item.obj)
         } == true
@@ -207,7 +216,10 @@ struct EditorObjectList: View {
         } label: {
             HStack {
                 Image(systemName: icon).foregroundStyle(Palette(scheme: scheme).accent).frame(width: 26).accessibilityHidden(true)
-                Text(name.isEmpty ? tr("Ohne Namen") : name).foregroundStyle(Palette(scheme: scheme).ink)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name.isEmpty ? tr("Ohne Namen") : name).foregroundStyle(Palette(scheme: scheme).ink)
+                    if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                }
                 Spacer()
                 if active { Image(systemName: "checkmark") }
             }.frame(minHeight: 44).contentShape(Rectangle())

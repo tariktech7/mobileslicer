@@ -1,0 +1,23 @@
+--- a/Menu.cpp
++++ b/Menu.cpp
+@@ -755,9 +755,17 @@
+             if (total[o] > 0 && c == total[o]) throw CommandError(_u8L("The type of the last solid object part cannot be changed."));
+     }
+     p.take_snapshot(_u8L("Change part type"));
+-    for (auto &[o, v] : vols) {
+-        v->set_type(effective(v));
+-        object(o)->invalidate_bounding_box();
++    // ObjectList::reorder_volumes_and_get_selection: a negative part only cuts the parts before it, so the order counts
++    std::map<const ModelVolume *, int> insts;
++    for (const SelItem &it : p.selection) if (it.vol >= 0) insts[object(it.obj)->volumes[it.vol]] = it.inst;
++    for (auto &[o, v] : vols) v->set_type(effective(v));
++    p.selection.clear();
++    for (int o : s.objs) {
++        ModelObject *mo = object(o);
++        mo->sort_volumes(true);
++        mo->invalidate_bounding_box();
++        for (int v = 0; v < int(mo->volumes.size()); ++v)
++            if (auto it = insts.find(mo->volumes[v]); it != insts.end()) p.selection.insert({o, it->second, v});
+     }
+     p.changed();
+     return p.state();

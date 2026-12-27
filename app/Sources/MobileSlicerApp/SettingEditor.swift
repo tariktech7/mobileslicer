@@ -171,6 +171,7 @@ struct PresetPicker: View {
     @State private var loading = true
     @State private var problem: String?
     @State private var attemptedName: String?
+    @State private var confirmDelete = false
 
     private var currentName: String? {
         guard let presets = store.presets else { return nil }
@@ -210,16 +211,19 @@ struct PresetPicker: View {
                         || [$0.label, $0.name, $0.vendor ?? ""].contains { $0.localizedStandardContains(query) }
                     }
                     if matches.isEmpty && problem == nil { Text(tr("Keine passenden Profile")) }
-                    ForEach(matches, id: \.name) { profile in
-                        Button { Task { await select(profile.name) } } label: {
-                            HStack {
-                                Text(profile.label)
-                                Spacer()
-                                if profile.name == currentName { Image(systemName: "checkmark") }
+                    let own = kind == .process ? matches.filter(\.own) : []
+                    if !own.isEmpty {
+                        Section(tr("Eigene Profile")) {
+                            ForEach(own, id: \.name) { row($0) }
+                            if store.ownProcess, let currentName, own.contains(where: { $0.name == currentName }) {
+                                Button(tr("„\(currentName)“ löschen"), role: .destructive) { confirmDelete = true }.frame(minHeight: 44)
                             }
-                            .frame(minHeight: 44).contentShape(Rectangle())
                         }
-                        .accessibilityAddTraits(profile.name == currentName ? .isSelected : [])
+                        Section(tr("Weitere Profile")) {
+                            ForEach(matches.filter { !$0.own }, id: \.name) { row($0) }
+                        }
+                    } else {
+                        ForEach(matches, id: \.name) { row($0) }
                     }
                 }
             }
@@ -235,9 +239,32 @@ struct PresetPicker: View {
                 }
             }
         }
+        .confirmationDialog(tr("Profil löschen?"), isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button(tr("Löschen"), role: .destructive) { Task { await deleteCurrent() } }
+        }
         .task { await load() }
         .presentationDetents([.medium, .large]).sheetColors()
         .interactiveDismissDisabled(store.busy)
+    }
+
+    private func row(_ profile: Preset) -> some View {
+        Button { Task { await select(profile.name) } } label: {
+            HStack {
+                Text(profile.label)
+                Spacer()
+                if profile.name == currentName { Image(systemName: "checkmark") }
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(profile.name == currentName ? .isSelected : [])
+    }
+
+    private func deleteCurrent() async {
+        attemptedName = nil
+        do {
+            try await store.deleteOwnProcess()
+            await load()
+        } catch { problem = error.localizedDescription }
     }
 
     private func load() async {
@@ -261,6 +288,76 @@ struct PresetPicker: View {
             dismiss()
         } catch is CancellationError {}
         catch { problem = error.localizedDescription }
+    }
+}
+
+/// Saves the current process settings under a name of the user's choice.
+@MainActor
+struct SaveProcessView: View {
+    let store: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Bool
+    @State private var name = ""
+    @State private var check: EngineClient.NameCheck?
+    @State private var problem: String?
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(tr("Name, zum Beispiel 0,2 mm stabil"), text: $name)
+                        .focused($focused).autocorrectionDisabled().submitLabel(.done)
+                        .onSubmit { Task { await save() } }.frame(minHeight: 44)
+                } footer: {
+                    if let info = problem ?? (trimmed.isEmpty ? nil : check?.info), !info.isEmpty {
+                        Label(info, systemImage: "exclamationmark.circle")
+                    } else {
+                        Text(tr("Speichert alle Prozess-Einstellungen, auch Schichthöhe, Wände und Füllung. Du wählst das Profil später unter „Prozess“ aus."))
+                    }
+                }
+                if let base = store.presets?.print.label {
+                    Section { LabeledContent(tr("Grundlage"), value: base) }
+                }
+            }
+            .listColors()
+            .disabled(store.busy)
+            .navigationTitle(tr("Eigenes Profil")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { CloseButton(tr("Abbrechen")) { dismiss() }.disabled(store.busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(tr("Speichern")) { Task { await save() } }
+                        .disabled(store.busy || trimmed.isEmpty || check?.level == .error)
+                }
+            }
+        }
+        .onAppear {
+            if store.ownProcess, let current = store.presets?.print.name { name = current }
+            focused = true
+        }
+        .task(id: trimmed) {
+            check = nil
+            problem = nil
+            guard !trimmed.isEmpty, let engine = store.engine else { return }
+            let result = try? await engine.checkPresetName(.process, name: trimmed)
+            if !Task.isCancelled { check = result }
+        }
+        .presentationDetents([.medium, .large]).sheetColors()
+        .interactiveDismissDisabled(store.busy)
+    }
+
+    private func save() async {
+        guard !trimmed.isEmpty, let engine = store.engine, !store.busy else { return }
+        do {
+            let result = try await engine.checkPresetName(.process, name: trimmed)
+            // Overwriting shows its warning first. A second tap then saves.
+            let seen = check?.level == .warning
+            check = result
+            guard result.level == .ok || (result.level == .warning && seen) else { return }
+            try await store.saveProcess(name: trimmed)
+            dismiss()
+        } catch { problem = error.localizedDescription }
     }
 }
 #endif
