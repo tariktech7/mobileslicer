@@ -124,28 +124,62 @@ private struct ProjectPicture: View {
 struct SliceHintCard: View {
     let model: Workspace
     @State private var all = false
+    @State private var truncated = false
     private var hints: [SliceHint] { model.shownHints }
+    private var canExpand: Bool { truncated || hints.count > 1 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityLabel(tr("Hinweis"))
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(all ? hints : Array(hints.prefix(1))) { Text($0.text).lineLimit(all ? nil : 3) }
-                }.font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    if all {
+                        ForEach(hints) { Text($0.text) }
+                    } else if let first = hints.first {
+                        Text(first.text)
+                            .lineLimit(3)
+                            .background {
+                                GeometryReader { shown in
+                                    Text(first.text)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(width: shown.size.width, alignment: .leading)
+                                        .background {
+                                            GeometryReader { full in
+                                                Color.clear
+                                                    .onAppear { truncated = full.size.height > shown.size.height + 1 }
+                                                    .onChange(of: full.size.height) { _, height in truncated = height > shown.size.height + 1 }
+                                                    .onChange(of: shown.size.height) { _, height in truncated = full.size.height > height + 1 }
+                                            }
+                                        }
+                                        .hidden()
+                                }
+                            }
+                    }
+                }
+                .font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if canExpand { all.toggle() }
+                }
+                .accessibilityAction(named: all ? tr("Weniger") : tr("Mehr")) {
+                    if canExpand { all.toggle() }
+                }
                 Spacer(minLength: 0)
                 Button { model.sliceHints = [] } label: {
                     Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.padding(.top, -12).padding(.trailing, -10).accessibilityLabel(tr("Hinweis schließen"))
             }
-            if hints.contains(where: \.needsSupport) || hints.count > 1 {
+            if hints.contains(where: \.needsSupport) || canExpand {
                 HStack(spacing: 10) {
                     if hints.contains(where: \.needsSupport) {
                         Button(tr("Stützen einschalten und neu slicen")) { Task { await model.addSupports() } }
                             .buttonStyle(.bordered).disabled(!model.editingAvailable)
                     }
-                    if hints.count > 1 {
-                        Button(all ? tr("Weniger") : tr("\(hints.count - 1) weitere")) { all.toggle() }.frame(minHeight: 44)
+                    if canExpand {
+                        Button(all ? tr("Weniger") : (hints.count > 1 ? tr("\(hints.count - 1) weitere") : tr("Mehr"))) {
+                            all.toggle()
+                        }.frame(minHeight: 44)
                     }
                 }.font(.subheadline.weight(.medium))
             }

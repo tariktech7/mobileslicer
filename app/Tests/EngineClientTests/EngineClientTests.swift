@@ -59,6 +59,64 @@ final class EngineClientTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(URL(string: "https://example.invalid/part.glb").flatMap(ModelFormat.init(file:)))
     }
 
+    func testOpenPropagatesCoreLoadError() async throws {
+        let engine = try await client { command, _ in
+            XCTAssertEqual(command, "project.load")
+            return #"{"error":"Testdatei nicht lesbar"}"#
+        }
+        do {
+            _ = try await engine.open(URL(fileURLWithPath: "/test/defekt.stl"))
+            XCTFail("Fehlgeschlagener Import übernommen")
+        } catch { XCTAssertEqual(error as? EngineError, .core("Testdatei nicht lesbar")) }
+    }
+
+    func testActivePrinterModelRequiresInstalledProfile() async throws {
+        for installed in [true, false] {
+            let engine = try await client { command, _ in
+                switch command {
+                case "presets.state":
+                    let printer = #"{"name":"Test","label":"Test","compatible":true,"dirty":false,"system":true,"user":false,"project":false,"printer_model":"MODEL-A"}"#
+                    return #"{"ok":{"printer":\#(printer),"print":\#(printer),"filament":\#(printer),"filaments":[],"technology":"FFF","extruders":1}}"#
+                case "guide.open": return #"{"ok":{}}"#
+                case "guide.message":
+                    let selected = installed ? "0.4" : ""
+                    let script = #"HandleStudio({"response":{"model":[{"model":"MODEL-A","vendor":"Test","nozzle_diameter":"0.4","nozzle_selected":"\#(selected)"}],"filament":{}}})"#
+                    let data = try JSONEncoder().encode(["ok": ["scripts": [script]]])
+                    return String(decoding: data, as: UTF8.self)
+                default: throw EngineError.invalidArgument
+                }
+            }
+            let model = try await engine.activePrinterModel()
+            XCTAssertEqual(model, installed ? "MODEL-A" : nil)
+        }
+    }
+
+    func testCutAsPartsOnlyWithBothHalves() async throws {
+        for (upper, lower, parts) in [(true, true, true), (true, true, false), (true, false, true), (false, true, true)] {
+            let engine = try await client { command, args in
+                if command == "gizmo.cut_set" { return #"{"ok":{"valid":true,"z":10}}"# }
+                XCTAssertEqual(command, "gizmo.cut_perform")
+                XCTAssertEqual(args["keep_upper"], .bool(upper))
+                XCTAssertEqual(args["keep_lower"], .bool(lower))
+                XCTAssertEqual(args["keep_as_parts"], .bool(upper && lower && parts))
+                return #"{"ok":{"project":"Test","objects":[],"selection":[],"plates":[],"current_plate":0,"dirty":true,"can_undo":true,"can_redo":false,"undo_name":"Cut","redo_name":"","only_gcode":false}}"#
+            }
+            _ = try await engine.cut(height: 10, upper: upper, lower: lower, asParts: parts)
+        }
+    }
+
+    func testPlateMetadataPreservesSlice() async throws {
+        let engine = try await client { command, args in
+            XCTAssertEqual(command, "plate.set")
+            XCTAssertEqual(args["plate"], .integer(0))
+            XCTAssertEqual(args["locked"], .bool(true))
+            XCTAssertEqual(args["name"], .string("Testplatte"))
+            return #"{"ok":{"project":"Test","objects":[],"selection":[],"plates":[{"name":"Testplatte","count":1,"locked":true,"sliced":true,"outside":false}],"current_plate":0,"dirty":true,"can_undo":true,"can_redo":false,"undo_name":"Rename","redo_name":"","only_gcode":false}}"#
+        }
+        let updated = try await engine.updatePlate(0, name: "Testplatte", locked: true)
+        XCTAssertTrue(PlateSlices().hasToolpaths(in: updated))
+    }
+
     func testProfileSettingsAndIndexedChange() async throws {
         let engine = try await client { cmd, args in
             if cmd == "config.schema" {

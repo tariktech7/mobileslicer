@@ -1,0 +1,358 @@
+--- a/Slicer.cpp
++++ b/Slicer.cpp
+@@ -81,9 +81,11 @@
+         if (m_cancel) break;
+         PlateSlice *ps = slice(plate);
+         json ev = {{"plate", plate}, {"index", n++}, {"count", plates.size()}};
++        unsigned edits = 0;
+         try {
+             {
+                 std::lock_guard<std::recursive_mutex> lock(core.mutex);
++                edits = p.edits;
+                 if (!ps->print) ps->print = std::make_unique<Print>();
+                 Print &print = *ps->print;
+                 Model &model = p.model();
+@@ -98,6 +100,7 @@
+                     for (int ii = 0; ii < int(model.objects[oi]->instances.size()); ++ii)
+                         if (!p.plates[plate].instances.count({oi, ii})) model.objects[oi]->instances[ii]->print_volume_state = ModelInstancePVS_Fully_Outside;
+                 model.curr_plate_index = plate;
++                print.set_plate_index(plate);   // PartPlateList::create_plate: the prime tower's place is looked up by plate
+                 print.set_plate_origin(origin);
+                 print.set_check_multi_filaments_compatibility(core.app_config->get("enable_high_low_temp_mixed_printing") == "false");
+                 DynamicPrintConfig config = core.preset_bundle->full_config(false);
+@@ -218,7 +221,7 @@
+             ev["cost"] = st.total_cost;
+             {
+                 std::lock_guard<std::recursive_mutex> lock(core.mutex);
+-                if (plate < int(p.plates.size())) p.plates[plate].slice_valid = true;
++                if (plate < int(p.plates.size())) p.plates[plate].slice_valid = edits == p.edits;   // changed meanwhile: outdated already
+                 ++p.revision;   // the 3D view shows the real prime tower (load_real_wipe_tower_preview)
+             }
+             Preview::get().result_changed(plate);
+--- a/Plater.hpp
++++ b/Plater.hpp
+@@ -1,6 +1,7 @@
+ // The project being edited: the model, its plates (desktop PartPlateList), the selection and the undo history.
+ #pragma once
+ #include <atomic>
++#include <functional>
+ #include <set>
+ #include <string>
+ #include <vector>
+@@ -75,6 +76,12 @@
+     bool undo();
+     bool redo();
+ 
++    // MobileSlicer: a changed profile or setting makes every sliced plate outdated, also the ones that are not sliced again
++    void outdate();
++    std::atomic<unsigned> edits{0};
++    // Everything reset_project throws away. The returned function puts it back.
++    std::function<void()> keep_project();
++
+     void changed(bool snapshot_taken = true);   // after any edit: plates, dirty flag, event to the UI
+     json state();                               // what the object list / plate bar show
+ 
+--- a/Plater.cpp
++++ b/Plater.cpp
+@@ -174,6 +174,8 @@
+ {
+     model().clear_objects();
+     model().clear_materials();
++    model().plates_custom_gcodes.clear();   // pauses and colour changes belong to the old project
++    model().curr_plate_index = 0;
+     plates.assign(1, Plate());
+     current_plate = 0;
+     only_gcode = false;
+@@ -191,6 +193,47 @@
+ 
+ bool ensure_belt_purge_tower();   // BeltPurge.cpp
+ 
++void Plater::outdate()
++{
++    ++edits;
++    for (auto &p : plates) p.slice_valid = false;
++}
++
++std::function<void()> Plater::keep_project()
++{
++    struct Kept
++    {
++        Snapshot              open;
++        std::vector<Snapshot> undo, redo;
++        std::string           name, path;
++        bool                  dirty, only_gcode;
++        ConfigOptionFloats    tower_x, tower_y;
++    };
++    DynamicConfig &proj = Core::get().preset_bundle->project_config;
++    auto kept = std::make_shared<Kept>(Kept{{"", Model::make_copy(model()), plates, current_plate, selection},
++        std::move(m_undo), std::move(m_redo), project_name, project_path, dirty, only_gcode,
++        *proj.opt<ConfigOptionFloats>("wipe_tower_x", true), *proj.opt<ConfigOptionFloats>("wipe_tower_y", true)});
++    m_undo.clear();
++    m_redo.clear();
++    return [this, kept] {
++        model().assign_copy(std::move(kept->open.model));
++        plates = std::move(kept->open.plates);
++        current_plate = kept->open.current_plate;
++        selection = std::move(kept->open.selection);
++        m_undo = std::move(kept->undo);
++        m_redo = std::move(kept->redo);
++        project_name = kept->name;
++        project_path = kept->path;
++        only_gcode = kept->only_gcode;
++        DynamicConfig &config = Core::get().preset_bundle->project_config;
++        *config.opt<ConfigOptionFloats>("wipe_tower_x", true) = kept->tower_x;
++        *config.opt<ConfigOptionFloats>("wipe_tower_y", true) = kept->tower_y;
++        changed();
++        dirty = kept->dirty;
++        Host::event("project", state());
++    };
++}
++
+ void Plater::changed(bool)
+ {
+     // drop selection entries that no longer exist
+@@ -203,7 +246,7 @@
+     if (current_plate >= int(plates.size())) current_plate = int(plates.size()) - 1;
+     update_plates();
+     ensure_belt_purge_tower();   // a belt printer's purge prism follows the plates' contents
+-    for (auto &p : plates) p.slice_valid = false;
++    outdate();
+     dirty = true;
+     ++revision;
+     Host::event("project", state());
+--- a/Presets.cpp
++++ b/Presets.cpp
+@@ -254,6 +254,7 @@
+     core.preset_bundle->export_selections(*core.app_config);
+     core.app_config->save();
+     ensure_belt_purge_tower();   // a belt printer's purge prism follows the printer / filaments
++    Plater::get().outdate();
+     ++Plater::get().revision;   // the 3D view reloads (filament colours, prime tower)
+     Viewport::get().update_view_presets();   // the overhang angle and plate tilt of the view
+     Host::event("presets", presets_state());
+--- a/Settings.cpp
++++ b/Settings.cpp
+@@ -613,6 +613,7 @@
+     core.invalidate_full_config();
+     if (type == Preset::TYPE_PRINTER && (key == "nozzle_diameter" || key == "extruders_count"))
+         Host::event("presets", presets_state());
++    Plater::get().outdate();
+     schedule_auto_reslice_if_needed();   // Plater::on_config_change
+     return config_state(type);
+ }
+--- a/Preview.cpp
++++ b/Preview.cpp
+@@ -63,12 +63,12 @@
+     m_pending = true;
+ }
+ 
++// Called with the core lock and result_mutex held.
+ // GCodeViewer::load: tool colors from the filaments, color print colors, then the converted result
+ void Preview::load()
+ {
+     int plate = m_plate;
+     PlateSlice *ps = Slicer::get().slice(plate);
+-    std::lock_guard<std::mutex> rl(Slicer::get().result_mutex);
+     if (!ps || !ps->valid) {
+         const bool had = m_has_data;
+         if (m_has_data) m_viewer->reset();
+@@ -80,7 +80,6 @@
+     if (m_loaded_plate == plate && m_loaded_id == ps->result_id && m_has_data) return;
+     std::vector<std::string> tool_colors;
+     {
+-        std::unique_lock<std::recursive_mutex> lock(Core::get().mutex);
+         if (auto *fc = Core::get().full_config().option<ConfigOptionStrings>("filament_colour")) tool_colors = fc->values;
+         // GCodeViewer::load: what the legend needs besides the viewer
+         LegendData &d = m_legend;
+@@ -138,12 +137,20 @@
+ {
+     std::lock_guard<std::mutex> l(m_mutex);
+     if (!m_viewer) return;
+-    if (m_pending.exchange(false)) {
++    // MobileSlicer: an export holds the core lock and waits for result_mutex, a preview command holds it and waits for
++    // m_mutex. Waiting for either here would freeze both, so the frame goes without the new toolpaths and the next one tries again.
++    std::unique_lock<std::recursive_mutex> core(Core::get().mutex, std::defer_lock);
++    std::unique_lock<std::mutex> result(Slicer::get().result_mutex, std::defer_lock);
++    if (m_pending && (!core.try_lock() || !result.try_lock())) {
++        // pending() asks for the next frame
++    } else if (m_pending.exchange(false)) {
+         try { load(); } catch (const std::exception &ex) {
+             __android_log_print(ANDROID_LOG_ERROR, "orcacore", "preview load: %s", ex.what());
+             Host::event("preview_error", {{"text", ex.what()}});
+         }
+     }
++    if (result.owns_lock()) result.unlock();
++    if (core.owns_lock()) core.unlock();
+     if (m_pending_set.is_array() && !m_pending_set.empty()) {
+         json list = std::move(m_pending_set);
+         m_pending_set = json::array();
+--- a/Project.cpp
++++ b/Project.cpp
+@@ -218,7 +218,7 @@
+ void add_to_recent_projects(const std::string &filename);
+ 
+ int close_with_confirm();
+-void reset_calib_params();
++std::function<void()> reset_calib_params();
+ bool texture_import(Slic3r::Model &model);   // Filaments.cpp
+ 
+ static json load_files(const json &a)
+@@ -229,14 +229,21 @@
+     for (auto &f : a.at("paths")) input_files.push_back(f.get<std::string>());
+     if (input_files.empty()) return p.state();
+     // Plater::load_project (Open Project, a recent project): a new project first, saving the open one when wanted
++    // MobileSlicer: when nothing gets opened, the open project comes back instead of an empty one
++    std::function<void()> put_back;
++    auto nothing_opened = [&] {
++        if (put_back) put_back();
++        json st = p.state();
++        st["canceled"] = true;
++        return st;
++    };
+     if (a.value("new_project", false)) {
+-        if (close_with_confirm() == wxID_CANCEL) {
+-            json st = p.state();
+-            st["canceled"] = true;
+-            return st;
+-        }
++        const bool dirty = p.dirty;
++        if (close_with_confirm() == wxID_CANCEL) return nothing_opened();
++        p.dirty = dirty;
++        auto project = p.keep_project();
+         p.reset_project();
+-        reset_calib_params();
++        put_back = [project, calib = reset_calib_params()] { calib(); project(); };
+     }
+     // Plater::load_files: a G-code goes to the preview (load_gcode)
+     if (input_files.size() == 1 && boost::iends_with(a.contains("names") && !a["names"].empty() ? a["names"][0].get<std::string>() : input_files[0], ".gcode"))
+@@ -507,11 +514,7 @@
+             }
+             // Texture-to-color (Filaments.cpp): a model with UVs and a texture or with vertex / face colours gets its
+             // colours clustered and matched against the filaments before the objects are added
+-            if (!texture_import(model)) {
+-                json st = p.state();
+-                st["canceled"] = true;
+-                return st;
+-            }
++            if (!texture_import(model)) return nothing_opened();
+             auto loaded = load_model_objects(model.objects, is_project_file);
+             obj_idxs.insert(obj_idxs.end(), loaded.begin(), loaded.end());
+             if (is_project_file && loaded_published) {
+@@ -548,6 +551,7 @@
+         obj_idxs.insert(obj_idxs.end(), loaded.begin(), loaded.end());
+     }
+     progress("", 100);
++    if (put_back && !opened_project && p.model().objects.empty()) return nothing_opened();   // the reason was shown above
+     if (p.project_name.empty() && !input_files.empty())
+         p.project_name = fs::path(a.contains("names") && !a["names"].empty() ? a["names"][0].get<std::string>() : input_files[0]).stem().string();
+     p.selection.clear();
+@@ -853,7 +857,7 @@
+ static json undo(const json &) { Plater::get().undo(); return Plater::get().state(); }
+ static json redo(const json &) { Plater::get().redo(); return Plater::get().state(); }
+ 
+-void reset_calib_params();
++std::function<void()> reset_calib_params();
+ bool save_project_through_app();   // ProjectIO.cpp
+ 
+ // Plater::close_with_confirm: an unsaved project is saved first, when the user wants (or chose to be remembered)
+--- a/Calibration.cpp
++++ b/Calibration.cpp
+@@ -37,7 +37,56 @@
+ // what the slicer applies to each print (Print::set_calib_params of the desktop's background process)
+ static Calib_Params g_calib_params;
+ const Calib_Params &calib_params() { return g_calib_params; }
+-void reset_calib_params() { g_calib_params = Calib_Params(); Plater::get().model().calib_pa_pattern.reset(); }
++
++// MobileSlicer: a test writes its values into the edited profiles. They go back when its project closes, or the next
++// print would run with the temperature of the test. What the user changed since then stays.
++struct CalibPreset
++{
++    PresetCollection  *presets;
++    std::string        name;
++    DynamicPrintConfig before, after;
++};
++static std::vector<CalibPreset> g_calib_presets;
++
++static std::vector<CalibPreset> edited_presets()
++{
++    PresetBundle &bundle = *Core::get().preset_bundle;
++    std::vector<CalibPreset> out;
++    for (PresetCollection *c : std::initializer_list<PresetCollection *>{&bundle.prints, &bundle.filaments, &bundle.printers})
++        out.push_back({c, c->get_selected_preset_name(), c->get_edited_preset().config, c->get_edited_preset().config});
++    return out;
++}
++
++// The returned function puts the test back (Plater::keep_project has its model).
++std::function<void()> reset_calib_params()
++{
++    auto put_back = [params = g_calib_params, tests = g_calib_presets, now = edited_presets()] {
++        g_calib_params = params;
++        g_calib_presets = tests;
++        for (const CalibPreset &p : now)
++            if (p.presets->get_selected_preset_name() == p.name) {
++                p.presets->get_edited_preset().config = p.before;
++                p.presets->update_dirty();
++            }
++        presets_changed();
++    };
++    g_calib_params = Calib_Params();
++    Plater::get().model().calib_pa_pattern.reset();
++    bool changed = false;
++    for (const CalibPreset &p : std::exchange(g_calib_presets, {})) {
++        if (p.presets->get_selected_preset_name() != p.name) continue;
++        DynamicPrintConfig &config = p.presets->get_edited_preset().config;
++        for (const std::string &key : p.before.diff(p.after)) {
++            const ConfigOption *now = config.option(key), *test = p.after.option(key), *old = p.before.option(key);
++            if (!now || !test || !old || *now != *test) continue;
++            config.set_key_value(key, old->clone());
++            changed = true;
++        }
++        p.presets->update_dirty();
++    }
++    if (changed) presets_changed();
++    return put_back;
++}
+ 
+ namespace calib {
+ 
+@@ -169,6 +218,7 @@
+         if (Core::get().call("project.new", {{"skip_confirm", skip_confirm}}).value("canceled", false)) return wxID_CANCEL;
+         orca::Plater::get().project_name = project_name;
+         reset_calib_params();
++        g_calib_presets = edited_presets();
+         return wxID_YES;
+     }
+     // Plater::add_model: the model only, no project config, one object
+@@ -469,7 +519,10 @@
+     } else
+         throw CommandError("unknown calibration " + kind);
+     // the Tabs' reload_config: the edited presets changed
+-    if (closed) presets_changed();
++    if (closed) {
++        for (CalibPreset &p : g_calib_presets) p.after = p.presets->get_edited_preset().config;
++        presets_changed();
++    }
+     json st = orca::Plater::get().state();
+     st["closed"] = closed;
+     return st;
+--- a/Preview.hpp
++++ b/Preview.hpp
+@@ -25,6 +25,7 @@
+     bool render(const Eigen::Matrix4f &view, const Eigen::Matrix4f &proj);
+     // GL thread: the pending result / changes, loaded before the frame draws anything
+     void update();
++    bool pending() const { return m_pending; }   // the toolpaths could not be loaded in this frame
+     // Realistic View: the toolpaths as shadow casters (their box up to the top shown layer, and what changes them)
+     bool shadow_casters(Slic3r::BoundingBoxf3 &bb, size_t &signature);
+     // SequentialView::Marker: where the tool is once the moves slider has left the end (m_show_marker, kept until the
+--- a/Viewport.cpp
++++ b/Viewport.cpp
+@@ -1497,7 +1497,7 @@
+     }
+     purge_meshes();
+     m_dirty = false;
+-    return animate || benchmark || zoom_to_bed || m_zoom_to_bed || m_bed_stale;
++    return animate || benchmark || zoom_to_bed || m_zoom_to_bed || m_bed_stale || (m_preview && Preview::get().pending());
+ }
+ 
+ // Plater::priv::set_current_panel(assemble_view): the Assembly view keeps its own camera; the first visit zooms to the volumes

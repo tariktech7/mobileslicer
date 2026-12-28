@@ -26,15 +26,15 @@ final class EditorState {
     var gizmo = EditingGizmo.none
     var cutPlane: CutPlane?
     var cutHeight = ""
-    var keepUpper = true
-    var keepLower = true
+    var keepUpper = true { didSet { if !keepUpper { cutAsParts = false } } }
+    var keepLower = true { didSet { if !keepLower { cutAsParts = false } } }
     var cutAsParts = false
     var paint: PaintState?
     var paintKind: PaintKind?
     var preview: ToolpathPreview?
     var viewportCommand: ViewportCommand?
     let commandGate = ViewportCommandGate()
-    var changedSinceSlice = false
+    var slices = PlateSlices()
     var problem: String?
     var panel: EditorSheet?
     /// The next chosen file becomes this kind of part of the selected object.
@@ -53,17 +53,17 @@ extension Workspace {
     }
 
     var hasToolpaths: Bool {
-        guard !editor.changedSinceSlice, !slicing, let project else { return false }
-        return project.onlyGcode || (project.plates.indices.contains(project.currentPlate) &&
-            project.plates[project.currentPlate].sliced)
+        guard !slicing, !loading, let project else { return false }
+        return editor.slices.hasToolpaths(in: project)
     }
 
     func invalidateEditorPreview() {
+        if slicing { changedWhileSlicing = true }
         projectEdited()
         sliceHints = []
         lastSlice = nil
         editor.preview = nil
-        editor.changedSinceSlice = true
+        editor.slices.invalidate()
     }
 
     var editingAvailable: Bool {
@@ -107,6 +107,13 @@ extension Workspace {
         project = result
         if changedParts, settings.scope != nil { settings.projectChanged() }
         renderToken &+= 1
+    }
+
+    func updatePlate(_ index: Int, name: String? = nil, locked: Bool? = nil) async {
+        guard project?.plates.indices.contains(index) == true else { return }
+        if await editProject(changed: false, { try await $0.updatePlate(index, name: name, locked: locked) }) {
+            projectEdited()
+        }
     }
 
     func selectEditorItem(_ item: Selection?) async {
@@ -210,11 +217,29 @@ extension Workspace {
     }
 
     func setScaleUnit(millimetres: Bool) {
-        guard let draft = editor.transform, draft.millimetres != millimetres, let size = draft.size else { return }
-        editor.transform?.millimetres = millimetres
-        let fields = (millimetres ? size : draft.initial).map(Self.editNumber)
-        editor.transform?.fields = fields
-        editor.transform?.shown = fields
+        guard var draft = editor.transform, draft.millimetres != millimetres, let size = draft.size else { return }
+        let baseline = (millimetres ? size : draft.initial).map(Self.editNumber)
+        do {
+            if draft.fields == draft.shown {
+                draft.fields = baseline
+            } else {
+                let lockedAxis = draft.locked ? draft.editedAxis : nil
+                let converted: [String]
+                if millimetres {
+                    converted = try TransformTool.millimetres(draft.fields, size: size, scale: draft.initial, lockedAxis: lockedAxis)
+                } else {
+                    converted = try TransformTool.percentages(draft.fields, size: size, scale: draft.initial, lockedAxis: lockedAxis)
+                }
+                draft.fields = converted.indices.map { index in
+                    if !draft.locked && draft.fields[index] == draft.shown[index] { return baseline[index] }
+                    return Double(converted[index]).map(Self.editNumber) ?? converted[index]
+                }
+            }
+            draft.millimetres = millimetres
+            draft.shown = baseline
+            editor.transform = draft
+            editor.problem = nil
+        } catch { editor.problem = tr("Gib eine gültige Zahl ein. Skalierungen müssen größer als null sein.") }
     }
 
     /// Adds one of Orca's shapes, as an object of its own or as a part of the selected object.
@@ -262,6 +287,12 @@ extension Workspace {
             var fields = draft.fields
             if draft.millimetres, let size = draft.size {
                 fields = try TransformTool.percentages(fields, size: size, scale: draft.initial)
+            }
+            if draft.tool == .scale, !draft.locked {
+                // Untouched axes still have their original precision, even if the display was rounded.
+                for index in fields.indices where draft.fields[index] == draft.shown[index] {
+                    fields[index] = String(draft.initial[index])
+                }
             }
             let values = try draft.tool.values(fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
             if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
@@ -314,7 +345,7 @@ extension Workspace {
             editor.problem = tr("Gib eine Schnitthöhe zwischen Unter- und Oberkante ein.")
             return
         }
-        let options = (editor.keepUpper, editor.keepLower, editor.cutAsParts)
+        let options = (editor.keepUpper, editor.keepLower, editor.keepUpper && editor.keepLower && editor.cutAsParts)
         if await editProject({ try await $0.cut(height: z, upper: options.0, lower: options.1, asParts: options.2) }) {
             await closeEditorGizmo()
         }

@@ -159,6 +159,11 @@ public enum PrinterSync {
         return nil
     }
 
+    public static func canSend(projectModel: String?, printerModel: String?, isBambu: Bool) -> Bool {
+        guard let printerModel else { return isBambu }
+        return printerModel == projectModel
+    }
+
     public static func machineWarnings(projectModel: String?, printerModel: String?,
                                        projectNozzles: [Int: Double], printerNozzles: [Int: Double],
                                        projectBed: Int?, installedBed: Int?) -> [MachineWarning] {

@@ -45,7 +45,7 @@ These are suggestions. If you have your own idea, go for it.
 - Tell us whether the app starts on iOS 17.
 
 **With code**
-- iOS 17: the app links `SwiftUICore` directly, which probably keeps it from starting there.
+- iOS 17: since 1.1.5 the app no longer links `SwiftUICore`, which should let it start there. Nobody has tried it on a device yet.
 - Interface for height range settings, purge volumes and the wipe tower.
 - Finding more printers in the Wi-Fi: `PrinterFinder.swift` knows Bambu Lab, Klipper, OctoPrint and PrusaLink.
 - More languages: `English.json` shows all texts. The app only knows English and German so far.

@@ -159,6 +159,8 @@ final class Workspace {
         case .callAfter:
             if let engine { Task { try? await engine.drainCallbacks() } }
         case .project(let updated):
+            // Opening can emit intermediate states before the core reports an error or cancellation.
+            guard !loading else { return }
             project = updated
             renderToken &+= 1
         case .progress(let percent, let text):
@@ -175,12 +177,13 @@ final class Workspace {
         case .sliceWarning(let plate, let text, let needsSupport):
             addHint(SliceHint(plate: plate, text: text, needsSupport: needsSupport))
         case .sliceDone(let result):
+            guard !changedWhileSlicing else { break }
+            editor.slices.finished(result.plate)
             lastSlice = result
             for text in result.warnings ?? [] { addHint(SliceHint(plate: result.plate, text: text, needsSupport: false)) }
             if result.conflict?.isEmpty == false {
                 addHint(SliceHint(plate: result.plate, text: tr("Zwei Objekte kommen sich beim Drucken in die Quere. Rücke sie auseinander."), needsSupport: false))
             }
-            editor.changedSinceSlice = changedWhileSlicing
             slicePercent = 100
             sliceStatus = tr("Fertig")
             renderToken &+= 1
@@ -193,12 +196,15 @@ final class Workspace {
         case .sliceFinished:
             slicing = false
             if let engine {
+                let document = syncDocumentID
                 Task {
-                    if let updated = try? await engine.project() { project = updated }
+                    guard let updated = try? await engine.project(), document == syncDocumentID, !loading else { return }
+                    project = updated
                     renderToken &+= 1
                 }
             }
         case .other(let kind, let data) where kind == "preview":
+            guard !loading else { return }
             editor.preview = try? ToolpathPreview.decode(data)
         case .other(let kind, let data) where kind == "preview_error":
             let text = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["text"] as? String
@@ -280,49 +286,63 @@ final class Workspace {
         let previous = area
         area = .projects
         problem = nil
-        await saveNow()
+        await saveNow(beforeReplacing: true)
         let name = saved.map { $0.name + ".3mf" } ?? url.lastPathComponent
+        var beforeOpen: Project?
         do {
             let file = try await Self.localCopy(of: url)
             defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            beforeOpen = try await engine.project()
             let loaded = try await engine.open(file, name: name)
             guard loaded.canceled != true else {
-                if project?.objects.isEmpty == false { area = previous }
+                await recoverAfterOpen(engine, before: beforeOpen, area: previous)
                 if problem == nil { problem = tr("Das Öffnen von „\(name)“ wurde abgebrochen.") }
                 return false
             }
-            fileName = name
-            syncDocumentID = saved?.id ?? UUID()
-            printerReview = nil
-            project = loaded
-            lastSlice = nil
-            sliceHints = []
-            editor.preview = nil
-            editor.changedSinceSlice = false
-            settings.projectChanged()
+            await installDocument(loaded, name: name, id: saved?.id ?? UUID())
             area = .edit
-            renderToken &+= 1
             if saved == nil {
                 await checkInstalledPlate(ask: ModelFormat(file: url) == .threeMF)
                 projectEdited()
             }
             return true
         } catch {
+            await recoverAfterOpen(engine, before: beforeOpen, area: previous)
             problem = tr("„\(name)“ konnte nicht geöffnet werden: \(error.localizedDescription)")
             return false
         }
     }
 
+    private func recoverAfterOpen(_ engine: EngineClient, before: Project?, area previous: Area) async {
+        // A copy or snapshot error happened before project.load could change anything.
+        guard let before else { area = previous; return }
+        let current = try? await engine.project()
+        if before.matchesDocument(current) {
+            project = current
+            area = previous
+            renderToken &+= 1
+        } else {
+            // Even if project.state failed, never save an unknown document under the previous ID.
+            await installDocument(current)
+            editor.slices.invalidate()
+        }
+    }
+
+    func refreshProfileModel() async {
+        let document = syncDocumentID
+        let model = try? await engine?.activePrinterModel()
+        guard document == syncDocumentID else { return }
+        profileModel = model
+    }
+
     /// A changed setting makes the sliced plate outdated, a changed profile can also change the printer.
     func settingsChanged() async {
-        if slicing { changedWhileSlicing = true }
         invalidateEditorPreview()
         renderToken &+= 1
         guard let engine else { return }
-        if let updated = try? await engine.project() { project = updated }
-        if let presets = try? await engine.presets(), let ready = try? await engine.printerIsSetUp() {
-            profileModel = ready ? presets.printer.printerModel : nil
-        }
+        let document = syncDocumentID
+        if let updated = try? await engine.project(), document == syncDocumentID { project = updated }
+        await refreshProfileModel()
         renderToken &+= 1
     }
 
@@ -976,7 +996,7 @@ private struct WorkspaceView: View {
     private var headline: String {
         switch model.area {
         case .projects: model.fileName ?? tr("Modell importieren")
-        case .edit: model.project?.project ?? tr("Kein Modell geöffnet")
+        case .edit: model.project == nil ? tr("Kein Modell geöffnet") : model.suggestedFileName
         case .settings: model.engine == nil ? tr("Keine Profile geladen") : tr("Profile geladen")
         case .preview: tr("Noch keine Vorschau")
         case .printer: tr("Kein Drucker verbunden")

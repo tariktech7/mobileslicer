@@ -25,27 +25,28 @@ extension Workspace {
 
     func startSending(checked: Bool = false) async {
         guard engine != nil, !slicing, !loading, !writingPrinterSettings, !editor.busy, hasToolpaths else { return }
-        guard printerSync.selected != nil else {
+        guard let printer = printerSync.selected else {
             area = .printer
             problem = tr("Füge zuerst deinen Drucker hinzu. Danach kannst du das Ergebnis direkt senden.")
             return
         }
-        if let printer = printerSync.selected, printer.host != nil {
-            // G-code of another machine can damage the printer.
-            guard let own = printer.model else {
+        if !matchesProfile(printer) {
+            if let own = printer.model {
+                problem = tr("Die Platte ist für „\(profileModel ?? "–")“ geslict, „\(printer.name)“ ist aber ein „\(own)“. Stelle in den Einstellungen deinen Drucker ein und slice neu.")
+            } else {
                 area = .printer
                 problem = tr("Wähle zuerst das Druckermodell von „\(printer.name)“ und slice dann neu.")
-                return
             }
-            guard own == profileModel else {
-                problem = tr("Die Platte ist für „\(profileModel ?? "–")“ geslict, „\(printer.name)“ ist aber ein „\(own)“. Stelle in den Einstellungen deinen Drucker ein und slice neu.")
-                return
-            }
+            return
         }
         if !checked, !printerAlreadyReviewed, await needsPrinterReview(.send) { return }
         await dialogs.untilNoSheet()
-        guard hasToolpaths else { return }
+        guard hasToolpaths, let current = printerSync.selected, current.id == printer.id, matchesProfile(current) else { return }
         showSend = true
+    }
+
+    private func matchesProfile(_ printer: SyncPrinter) -> Bool {
+        PrinterSync.canSend(projectModel: profileModel, printerModel: printer.model, isBambu: printer.host == nil)
     }
 
     /// The same differences were accepted right before slicing, so asking again would only be in the way.
@@ -58,7 +59,10 @@ extension Workspace {
     /// Returns the name under which the file is on the printer.
     func sendSliced(name: String, start: Bool = false, progress: @escaping @MainActor (Double) -> Void) async throws -> String {
         let direct = printsDirectly
-        guard let engine, hasToolpaths else { throw PrinterConnectionError.invalidFile }
+        guard let engine, hasToolpaths, let printer = printerSync.selected, matchesProfile(printer) else {
+            throw PrinterConnectionError.invalidFile
+        }
+        let document = syncDocumentID
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -66,13 +70,16 @@ extension Workspace {
         let plate = project?.currentPlate ?? 0
         try await engine.export(direct ? .gcode(plate: plate) : .sliced3MF(plate: plate), to: file)
         try Task.checkCancellation()
+        guard document == syncDocumentID, plate == project?.currentPlate, hasToolpaths,
+              let current = printerSync.selected, current.id == printer.id, current.host == printer.host,
+              matchesProfile(current) else { throw SyncApplyError.projectChanged }
         return try await printerSync.send(file, start: start, progress: progress)
     }
 }
 
 @MainActor
 struct PrinterSendSheet: View {
-    private enum Phase: Equatable { case ready, sending(Double), done(String), starting, started, failed(String) }
+    private enum Phase: Equatable { case ready, sending(Double), done(String), starting, started(creality: Bool), failed(String) }
 
     let model: Workspace
     @State private var name: String
@@ -105,10 +112,12 @@ struct PrinterSendSheet: View {
                     case .sending(let fraction): progress(fraction)
                     case .done(let file): if model.printsDirectly { uploaded(file) } else { finished(file) }
                     case .starting: ProgressView(tr("Druck wird gestartet …"))
-                    case .started:
-                        Label(tr("Druck gestartet"), systemImage: "checkmark.circle.fill")
+                    case .started(let creality):
+                        Label(creality ? tr("Startbefehl gesendet") : tr("Druck gestartet"),
+                              systemImage: creality ? "paperplane.fill" : "checkmark.circle.fill")
                             .font(.title3.weight(.semibold)).foregroundStyle(colors.accent)
-                        Text(tr("Fortschritt, Pause und Abbruch findest du im Tab Drucker."))
+                        Text(creality ? tr("Prüfe am Drucker, ob der Druck gestartet ist.") :
+                             tr("Fortschritt, Pause und Abbruch findest du im Tab Drucker."))
                     }
                 }
                 .padding(16).frame(maxWidth: 620).frame(maxWidth: .infinity)
@@ -293,8 +302,9 @@ struct PrinterSendSheet: View {
     private func startNow() async {
         phase = .starting
         do {
+            let creality = model.printerSync.selected?.host == .creality
             try await model.printerSync.startPrint()
-            phase = .started
+            phase = .started(creality: creality)
         } catch { phase = .failed(error.localizedDescription) }
     }
 
@@ -310,7 +320,7 @@ struct PrinterSendSheet: View {
                     // Reports can arrive out of order.
                     if case .sending(let shown) = phase, fraction > shown { phase = .sending(fraction) }
                 }
-                if together { phase = .started; return }
+                if together { phase = .started(creality: false); return }
                 try Task.checkCancellation()
                 phase = .done(file)
                 // Someone else may have started a print during the upload.

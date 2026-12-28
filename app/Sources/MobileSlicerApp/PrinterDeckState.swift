@@ -496,14 +496,29 @@ enum PrinterDeckFormat {
         }
     }
 
-    static func finishText(live: PrinterSnapshot?, reading: PrinterReading?, now: Date = .now) -> String? {
-        let seconds: Int? = if let s = live?.remainingSeconds, s > 0 { s }
-            else if let m = reading?.remainingMinutes, m > 0 { m * 60 }
-            else { nil }
-        guard let seconds else { return nil }
-        let finish = now.addingTimeInterval(TimeInterval(seconds))
-        let clock = finish.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: AppLanguage.current.locale))
-        return tr("Fertig um \(clock)")
+    static func finishText(live: PrinterSnapshot?, reading: PrinterReading?, now: Date = .now, calendar: Calendar = .current) -> String? {
+        let finish: Date?
+        if let s = live?.remainingSeconds, s > 0 {
+            finish = now.addingTimeInterval(TimeInterval(s))
+        } else if let m = reading?.remainingMinutes, m > 0, let measuredAt = reading?.time {
+            let candidate = measuredAt.addingTimeInterval(TimeInterval(m * 60))
+            finish = candidate > now ? candidate : nil
+        } else {
+            finish = nil
+        }
+        guard let finish else { return nil }
+        let locale = AppLanguage.current.locale
+        if calendar.isDate(finish, inSameDayAs: now) {
+            let clock = finish.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar))
+            return tr("Fertig um \(clock)")
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+           calendar.isDate(finish, inSameDayAs: tomorrow) {
+            let clock = finish.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar))
+            return tr("Fertig morgen um \(clock)")
+        }
+        let dayAndTime = finish.formatted(Date.FormatStyle(locale: locale, calendar: calendar).day().month(.abbreviated).hour().minute())
+        return tr("Fertig am \(dayAndTime)")
     }
 
     static func layerText(live: PrinterSnapshot?) -> String? {

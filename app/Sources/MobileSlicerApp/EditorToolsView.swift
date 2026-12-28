@@ -150,6 +150,7 @@ struct EditorInspector: View {
                 Toggle(tr("Oben behalten"), isOn: $editor.keepUpper).frame(minHeight: 44)
                 Toggle(tr("Unten behalten"), isOn: $editor.keepLower).frame(minHeight: 44)
                 Toggle(tr("Als Teile behalten"), isOn: $editor.cutAsParts).frame(minHeight: 44)
+                    .disabled(!editor.keepUpper || !editor.keepLower)
                 HStack {
                     Button(tr("Abbrechen")) { fieldFocused = false; Task { await model.closeEditorGizmo() } }.buttonStyle(.bordered)
                     Spacer()
@@ -255,6 +256,9 @@ struct EditorPlateList: View {
                         if project.currentPlate == index { Image(systemName: "checkmark").accessibilityLabel(tr("Aktive Platte")) }
                         Menu {
                             Button(tr("Umbenennen")) { name = plate.name; renameIndex = index }
+                            Button(plate.locked ? tr("Platte entsperren") : tr("Platte sperren")) {
+                                Task { await model.updatePlate(index, locked: !plate.locked) }
+                            }
                             Button(tr("Löschen"), role: .destructive) { deleteIndex = index }
                                 .disabled(project.plates.count <= 1)
                         } label: {
@@ -277,7 +281,7 @@ struct EditorPlateList: View {
                 let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 // Re-check emptiness because iOS 17 alerts do not reliably enforce .disabled on actions.
                 guard let index, !title.isEmpty, let project = model.project, project.plates.indices.contains(index) else { return }
-                Task { await model.editProject(changed: false) { try await $0.updatePlate(index, name: title) } }
+                Task { await model.updatePlate(index, name: title) }
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .confirmationDialog(tr("Platte löschen?"), isPresented: Binding(

@@ -3,6 +3,19 @@ import XCTest
 @testable import EngineClient
 
 final class PrinterSyncTests: XCTestCase {
+    func testKnownPrinterMustMatchSlicedProfileIncludingBambu() {
+        for bambu in [true, false] {
+            XCTAssertTrue(PrinterSync.canSend(projectModel: "MODEL-A", printerModel: "MODEL-A", isBambu: bambu))
+            XCTAssertFalse(PrinterSync.canSend(projectModel: "MODEL-A", printerModel: "MODEL-B", isBambu: bambu))
+            XCTAssertFalse(PrinterSync.canSend(projectModel: nil, printerModel: "MODEL-A", isBambu: bambu))
+        }
+    }
+
+    func testOnlyBambuAllowsAnUnknownPrinterModel() {
+        XCTAssertTrue(PrinterSync.canSend(projectModel: "MODEL-A", printerModel: nil, isBambu: true))
+        XCTAssertFalse(PrinterSync.canSend(projectModel: "MODEL-A", printerModel: nil, isBambu: false))
+    }
+
     private let green = SyncColor(red: 32, green: 128, blue: 70)
     private let red = SyncColor(red: 223, green: 40, blue: 32)
 

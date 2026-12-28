@@ -29,14 +29,14 @@ public struct Selection: Codable, Equatable, Sendable {
 }
 
 public struct Project: Decodable, Sendable {
-    public struct Object: Decodable, Sendable {
-        public struct Instance: Decodable, Sendable {
+    public struct Object: Decodable, Equatable, Sendable {
+        public struct Instance: Decodable, Equatable, Sendable {
             public let plate: Int
             public let printable, outside: Bool
             public let offset: [Double]
         }
 
-        public struct Volume: Decodable, Sendable {
+        public struct Volume: Decodable, Equatable, Sendable {
             public let name: String
             public let extruder: Int
             public let text, svg: Bool
@@ -68,6 +68,38 @@ public struct Project: Decodable, Sendable {
     public let dirty, canUndo, canRedo, onlyGcode: Bool
     public let undoName, redoName: String
     public let canceled: Bool?
+
+    /// The core has no document ID. Selection, current plate and slice flags can change without replacing a document.
+    public func matchesDocument(_ previous: Project?) -> Bool {
+        guard let previous else { return false }
+        return project == previous.project && onlyGcode == previous.onlyGcode && objects == previous.objects &&
+            canUndo == previous.canUndo && canRedo == previous.canRedo &&
+            undoName == previous.undoName && redoName == previous.redoName &&
+            plates.elementsEqual(previous.plates) { lhs, rhs in
+                lhs.name == rhs.name && lhs.count == rhs.count && lhs.locked == rhs.locked
+            }
+    }
+
+    public func shouldAutosave(alreadySaved: Bool) -> Bool {
+        !onlyGcode && (alreadySaved || !objects.isEmpty)
+    }
+}
+
+/// Trust the loaded project's slices until the first edit. After that, require a fresh result for each plate.
+public struct PlateSlices: Sendable {
+    private var refreshed: Set<Int>?
+
+    public init() {}
+
+    public mutating func invalidate() { refreshed = [] }
+
+    public mutating func finished(_ plate: Int) { refreshed?.insert(plate) }
+
+    public func hasToolpaths(in project: Project) -> Bool {
+        let plate = project.currentPlate
+        guard refreshed?.contains(plate) != false else { return false }
+        return project.onlyGcode || (project.plates.indices.contains(plate) && project.plates[plate].sliced)
+    }
 }
 
 public struct Transform: Decodable, Sendable {

@@ -54,7 +54,7 @@ With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideSt
 - **Starting a print on a Bambu Lab printer** does not work from the app. It copies the file to the printer, you start it in Bambu Handy under Files or on the printer's screen.
 - **Other printers than the H2D:** slicing is checked automatically for a few models, but nobody has reported a real print yet. If you try one, please [tell us](https://github.com/tariktech7/mobileslicer/issues/new/choose).
 - **FBX and Draco files** can be opened, but nobody has tested them yet. STEP, OBJ, AMF, GLB and SVG are tested with small sample models.
-- **iOS 17** is untested. The app probably needs iOS 18 or newer.
+- **iOS 17** is untested. Since 1.1.5 the app should start there, please report if it does not.
 
 ## Open source, and it stays that way
 

@@ -19,6 +19,36 @@ final class EditorCommandTests: XCTestCase {
         XCTAssertThrowsError(try TransformTool.percentages(["1", "1", "1"], size: [0, 1, 1], scale: [100, 100, 100]))
     }
 
+    func testEditedScaleSurvivesBothUnitChanges() throws {
+        let size = [20.0, 40, 60], scale = [100.0, 200, 150]
+        let mm = try TransformTool.millimetres(["150", "200", "150"], size: size, scale: scale, lockedAxis: .x)
+        XCTAssertEqual(mm.compactMap(Double.init), [30, 60, 90])
+        let percent = try TransformTool.percentages(mm, size: size, scale: scale, lockedAxis: .x)
+        XCTAssertEqual(percent.compactMap(Double.init), [150, 300, 225])
+        let result = try TransformTool.scale.values(percent, initial: scale, axis: .x, locked: true)
+        XCTAssertEqual(result, SIMD3<Double>(1.5, 3, 2.25))
+    }
+
+    func testFreeScaleAxesConvertIndependently() throws {
+        let size = [20.0, 40, 60], scale = [100.0, 200, 150]
+        let percent = try TransformTool.percentages(["30", "10", "15,0"], size: size, scale: scale)
+        XCTAssertEqual(percent.compactMap(Double.init), [150, 50, 37.5])
+        let mm = try TransformTool.millimetres(percent, size: size, scale: scale)
+        XCTAssertEqual(mm.compactMap(Double.init), [30, 10, 15])
+        let locked = try TransformTool.millimetres(["100", "300", "150"], size: size, scale: scale, lockedAxis: .y)
+        XCTAssertEqual(locked.compactMap(Double.init), [30, 60, 90])
+    }
+
+    func testScaleConversionRejectsIncompleteNumbersAndInvalidReferenceSizes() {
+        let scale = [100.0, 100, 100], fields = ["100", "100", "100"]
+        for invalid in ["", "-", "0", "nan", "inf"] {
+            XCTAssertThrowsError(try TransformTool.millimetres([invalid, "100", "100"], size: scale, scale: scale))
+        }
+        XCTAssertThrowsError(try TransformTool.millimetres(fields, size: scale, scale: [0, 100, 100]))
+        XCTAssertThrowsError(try TransformTool.millimetres(fields, size: [20, 20], scale: scale))
+        XCTAssertThrowsError(try TransformTool.percentages(fields, size: [20, .infinity, 20], scale: scale))
+    }
+
     func testTransformsRejectInvalidValues() {
         for invalid in ["NaN", "inf", "0", "-1", "abc"] {
             XCTAssertThrowsError(try TransformTool.scale.values([invalid, "100", "100"], initial: [100, 100, 100],

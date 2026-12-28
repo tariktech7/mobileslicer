@@ -87,8 +87,13 @@ extension EngineClient {
     /// False for Orca's placeholder printer and for a project whose printer was never set up here: both lack the machine's
     /// start G-code and make slicing fail with a cryptic error.
     public func printerIsSetUp() async throws -> Bool {
-        guard let model = try await presets().printer.printerModel, !model.isEmpty else { return false }
-        return try await guideProfile().model.first { $0.model == model }?.installed ?? true
+        try await activePrinterModel() != nil
+    }
+
+    public func activePrinterModel() async throws -> String? {
+        guard let model = try await presets().printer.printerModel, !model.isEmpty else { return nil }
+        let entry = try await guideProfile().model.first { $0.model == model }
+        return entry?.installed == false ? nil : model
     }
 
     /// Installs the model if needed and selects its profile. Printers that are already installed stay installed.

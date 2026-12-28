@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.1.5",
+          "buildVersion": "22",
+          "date": "2026-12-28",
+          "localizedDescription": "Nothing gets lost, nothing outdated gets printed.\n\n- Cancelling the colour dialog or opening a broken file keeps your open project. Before, the next automatic save could overwrite it.\n- After opening a project the app knows its printer again, so the check before sending works. Bambu Lab printers are checked too.\n- Changing a setting marks every sliced plate as outdated, not only the one you slice again.\n- The prime tower on plate 2 and later is printed where you placed it.\n- Pauses and colour changes no longer carry over into a new project, and neither does the temperature of a calibration test.\n- Renaming a plate and deleting the last object are saved. Plates can be locked.\n- The preview can no longer freeze the app while a file is exported.\n- iOS 17: the app should now start there. Not tested on a device, please report.\n- Smaller fixes: switching between percent and mm keeps your input, long warnings can be expanded, the finish time no longer drifts while the printer is offline, Creality printers show \"start command sent\".",
+          "size": 109257444,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.5/MobileSlicer.ipa"
+        },
+        {
           "version": "1.1.4",
           "buildVersion": "21",
           "date": "2026-12-27",

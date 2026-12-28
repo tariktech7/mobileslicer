@@ -49,12 +49,27 @@ public enum TransformTool: String, Hashable, Sendable {
     }
 
     /// Sizes in millimetres as the percentages the scale tool works with. `size` is the current size.
-    public static func percentages(_ millimetres: [String], size: [Double], scale: [Double]) throws -> [String] {
-        guard millimetres.count == 3, size.count == 3, scale.count == 3 else { throw EngineError.invalidArgument }
-        return try millimetres.indices.map { index in
-            let text = millimetres[index].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-            guard let wanted = Double(text), wanted.isFinite, wanted > 0, size[index] > 0 else { throw EngineError.invalidArgument }
-            return String(scale[index] * wanted / size[index])
+    public static func percentages(_ millimetres: [String], size: [Double], scale: [Double],
+                                   lockedAxis: TransformAxis? = nil) throws -> [String] {
+        try convertScale(millimetres, from: size, to: scale, lockedAxis: lockedAxis)
+    }
+
+    public static func millimetres(_ percentages: [String], size: [Double], scale: [Double],
+                                   lockedAxis: TransformAxis? = nil) throws -> [String] {
+        try convertScale(percentages, from: scale, to: size, lockedAxis: lockedAxis)
+    }
+
+    private static func convertScale(_ input: [String], from: [Double], to: [Double],
+                                     lockedAxis: TransformAxis?) throws -> [String] {
+        guard input.count == 3, from.count == 3, to.count == 3,
+              (from + to).allSatisfy({ $0.isFinite && $0 > 0 }) else { throw EngineError.invalidArgument }
+        return try input.indices.map { index in
+            let source = lockedAxis?.rawValue ?? index
+            let text = input[source].trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+            guard let wanted = Double(text), wanted.isFinite, wanted > 0 else { throw EngineError.invalidArgument }
+            let converted = to[index] * (wanted / from[source])
+            guard converted.isFinite, converted > 0 else { throw EngineError.invalidArgument }
+            return String(converted)
         }
     }
 
@@ -200,7 +215,7 @@ extension EngineClient {
         let plane: CutPlane = try await call("gizmo.cut_set", ["z": .number(height)])
         guard plane.valid else { throw EngineError.core(tr("Auf dieser Höhe ist kein Schnitt möglich.")) }
         return try await call("gizmo.cut_perform", [
-            "keep_upper": .bool(upper), "keep_lower": .bool(lower), "keep_as_parts": .bool(asParts)
+            "keep_upper": .bool(upper), "keep_lower": .bool(lower), "keep_as_parts": .bool(asParts && upper && lower)
         ])
     }
 

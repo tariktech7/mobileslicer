@@ -53,10 +53,12 @@ extension Workspace {
     }
 
     /// Writes the open project if it has changes. Waits for a running save.
-    func saveNow() async {
+    func saveNow(beforeReplacing: Bool = false) async {
         while store.saving { try? await Task.sleep(for: .milliseconds(50)) }
-        guard store.unsaved, calibrationDocument != syncDocumentID, let engine, let library = store.library,
-              let project, !project.onlyGcode, !project.objects.isEmpty else { return }
+        // Scene changes and a queued timer can arrive while project.load is replacing the core's document.
+        guard !loading || beforeReplacing, store.unsaved, calibrationDocument != syncDocumentID,
+              let engine, let library = store.library, let project,
+              project.shouldAutosave(alreadySaved: store.projects.contains { $0.id == syncDocumentID }) else { return }
         store.timer?.cancel()
         store.saving = true
         store.unsaved = false
@@ -70,8 +72,9 @@ extension Workspace {
             try await library.store(saved) { file, picture in
                 let pictures = UIApplication.shared.applicationState != .background
                 try await engine.saveCopy(to: file, pictures: pictures)
-                if pictures { _ = try? await engine.writePicture(of: file, to: picture) }
+                if pictures && !project.objects.isEmpty { _ = try? await engine.writePicture(of: file, to: picture) }
             }
+            if project.objects.isEmpty { try? FileManager.default.removeItem(at: library.picture(saved.id)) }
             store.reported = false
             store.refresh()
         } catch {
@@ -91,9 +94,36 @@ extension Workspace {
     }
 
     func resume(_ saved: SavedProject) async {
-        if saved.id == syncDocumentID, project?.objects.isEmpty == false { area = .edit; return }
+        if saved.id == syncDocumentID, project != nil { area = .edit; return }
         guard let library = store.library else { return }
         await open(library.file(saved.id), as: saved)
+    }
+
+    /// Switch all document-specific state together before awaiting the new profile.
+    func installDocument(_ current: Project?, name: String? = nil, id: UUID = UUID()) async {
+        store.timer?.cancel()
+        store.unsaved = false
+        store.reported = false
+        syncDocumentID = id
+        fileName = name
+        chosenFileName = nil
+        if name == nil {
+            chosenFileName = (id, FileNaming.unused(tr("Neues Projekt"), among: store.projects.map(\.name)))
+        }
+        printerReview = nil
+        acceptedReview = nil
+        pendingPrinterAction = nil
+        resumeSlicing = false
+        recheckSlice = false
+        project = current
+        lastSlice = nil
+        sliceHints = []
+        editor.preview = nil
+        editor.slices = PlateSlices()
+        settings.projectChanged()
+        profileModel = nil
+        renderToken &+= 1
+        await refreshProfileModel()
     }
 
     /// An empty plate. The project before it is saved first and stays in the list.
@@ -103,25 +133,15 @@ extension Workspace {
         defer { loading = false }
         editor.transform = nil
         await closeEditorGizmo()
-        await saveNow()
+        await saveNow(beforeReplacing: true)
         // Only when saving failed Orca has to ask.
-        let mustAsk = store.unsaved && project?.objects.isEmpty == false && calibrationDocument != syncDocumentID
+        let alreadySaved = store.projects.contains { $0.id == syncDocumentID }
+        let mustAsk = store.unsaved && project?.shouldAutosave(alreadySaved: alreadySaved) == true && calibrationDocument != syncDocumentID
         do {
             let empty = try await (mustAsk ? engine.newProject() : engine.discardProject())
             guard empty.canceled != true else { return }
-            fileName = nil
-            syncDocumentID = UUID()
-            chosenFileName = (syncDocumentID, FileNaming.unused(tr("Neues Projekt"), among: store.projects.map(\.name)))
-            store.unsaved = false
-            printerReview = nil
-            project = empty
-            lastSlice = nil
-            sliceHints = []
-            editor.preview = nil
-            editor.changedSinceSlice = false
-            settings.projectChanged()
+            await installDocument(empty)
             area = .edit
-            renderToken &+= 1
         } catch { problem = error.localizedDescription }
     }
 

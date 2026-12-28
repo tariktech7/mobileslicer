@@ -104,6 +104,17 @@ for lib in "${ORDERED_LIBS[@]}"; do
 done
 LINK_FLAGS+=(-Xlinker -platform_version -Xlinker ios -Xlinker 17.0 -Xlinker 27.3)
 
+# SwiftUICore gibt es erst ab iOS 18, auf iOS 17 startet ein Programm nicht, das es fest einbindet. Apples Linker bezieht
+# solche Symbole über SwiftUI, lld trägt SwiftUICore selbst ein. Eine Kopie mit privatem Namen behandelt lld wie Apple.
+SDK="$(find "$HOME/.swiftpm/swift-sdks" -type d -name 'iPhoneOS.sdk' | head -n 1)"
+CORE_TBD="$SDK/System/Library/Frameworks/SwiftUICore.framework/SwiftUICore.tbd"
+[ -f "$CORE_TBD" ] || { echo "FEHLER: SwiftUICore.tbd fehlt im SDK"; exit 1; }
+mkdir -p "$OUT/link-frameworks/SwiftUICore.framework"
+sed "s|^install-name: .*|install-name:    '/System/Library/PrivateFrameworks/SwiftUICore.framework/SwiftUICore'|" \
+  "$CORE_TBD" > "$OUT/link-frameworks/SwiftUICore.framework/SwiftUICore.tbd"
+# Swift trägt SwiftUICore außerdem in die Objektdateien ein, das würde es wieder direkt einbinden.
+LINK_FLAGS=(-Xlinker -F"$OUT/link-frameworks" -Xlinker --ignore-auto-link-option=SwiftUICore "${LINK_FLAGS[@]}")
+
 # SwiftPM bemerkt Aenderungen an den .a-Dateien nicht und wuerde das alte Programm behalten.
 rm -f "$OUT/ipa-build/arm64-apple-ios/release/MobileSlicer"
 echo ">>> Kompiliere & linke MobileSlicer (arm64-apple-ios, MS_WITH_ORCA_CORE) ..."
@@ -130,6 +141,9 @@ ls -lh "$BIN"
 file "$BIN"
 "$SWIFT_BIN/llvm-objdump" --macho --private-headers "$BIN" | grep -E "cputype|LC_BUILD_VERSION|platform|minos|sdk" -A 1 | head -n 16
 "$SWIFT_BIN/llvm-objdump" --macho --dylibs-used "$BIN"
+if "$SWIFT_BIN/llvm-objdump" --macho --dylibs-used "$BIN" | grep -q SwiftUICore; then
+  echo "FEHLER: SwiftUICore ist eingebunden, die App startet dann nicht auf iOS 17"; exit 1
+fi
 
 # Jede Kerndatei mit Startcode muss im Programm angekommen sein.
 start_code() { "$SWIFT_BIN/llvm-nm" "$1" 2>/dev/null | grep -oE '_GLOBAL__sub_I_[A-Za-z0-9_]+\.(cpp|mm)' | sort -u; }
