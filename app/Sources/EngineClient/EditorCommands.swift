@@ -157,23 +157,24 @@ extension EngineClient {
                                                 "vol": .integer(target.vol)])
     }
 
-    public func applyTransform(_ target: Selection, tool: TransformTool, values: SIMD3<Double>) async throws -> Project {
+    /// `whole`: the other instances of the object follow by the same change, like a drag of the whole object.
+    public func applyTransform(_ target: Selection, tool: TransformTool, values: SIMD3<Double>, whole: Bool = false) async throws -> Project {
         let field = switch tool { case .move: "offset"; case .rotate: "rotation"; case .scale: "scale" }
-        return try await transformTarget(target, field: field, values: values, drop: tool != .move)
+        return try await transformTarget(target, field: field, values: values, drop: tool != .move, whole: whole)
     }
 
-    public func mirror(_ target: Selection, axis: TransformAxis) async throws -> Project {
+    public func mirror(_ target: Selection, axis: TransformAxis, whole: Bool = false) async throws -> Project {
         let t = try await absoluteTransform(target)
         guard t.mirror.count == 3 else { throw EngineError.invalidResponse }
         var values = SIMD3(t.mirror[0], t.mirror[1], t.mirror[2])
         values[axis.rawValue] *= -1
-        return try await transformTarget(target, field: "mirror", values: values, drop: true)
+        return try await transformTarget(target, field: "mirror", values: values, drop: true, whole: whole)
     }
 
-    private func transformTarget(_ target: Selection, field: String, values: SIMD3<Double>, drop: Bool) async throws -> Project {
+    private func transformTarget(_ target: Selection, field: String, values: SIMD3<Double>, drop: Bool, whole: Bool) async throws -> Project {
         try await call("object.transform", [
             "obj": .integer(target.obj), "inst": .integer(max(0, target.inst)), "vol": .integer(target.vol),
-            field: .array([values.x, values.y, values.z].map(JSONValue.number)), "drop": .bool(drop)
+            field: .array([values.x, values.y, values.z].map(JSONValue.number)), "drop": .bool(drop), "all_instances": .bool(whole)
         ])
     }
 

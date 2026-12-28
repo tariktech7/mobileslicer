@@ -116,10 +116,13 @@
         guard try Data(contentsOf: library.picture(entry.id)).prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) else { fail("Bild ist kein PNG") }
         guard try await engine.project().project == before.project else { fail("Sichern benennt das Projekt um") }
         try await library.store(entry) { file, _ in try await engine.saveCopy(to: file, pictures: false) }
+        guard try await engine.project().dirty else { fail("Gilt schon vor der Bestätigung als gesichert") }
+        _ = try await engine.markSaved()
         _ = try await engine.open(stlURL)
         guard try await engine.project().objects.count == 1 else { fail("Anderes Projekt nicht geöffnet") }
         // The app saves every project before it opens the next one.
         try await engine.saveCopy(to: table.deletingLastPathComponent().appendingPathComponent("anderes.3mf"))
+        _ = try await engine.markSaved()
         let back = try await engine.open(library.file(entry.id), name: "Mein Tisch.3mf")
         guard back.objects.count == before.objects.count, back.objects.map(\.name) == before.objects.map(\.name), back.project == "Mein Tisch",
               "\(String(describing: try await engine.settings(.process).values["wall_loops"]))".contains("4") else { fail("Zurückgeholt: \(tracker.asksSeen) \(String(describing: back.canceled)) \(back.project) \(back.objects.map(\.name))") }

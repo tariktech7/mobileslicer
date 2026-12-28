@@ -44,7 +44,8 @@ struct PrinterDeckMetric: Identifiable, Equatable {
     }
 
     func setting(for value: Int) -> PrinterSetting? {
-        switch kind {
+        guard value >= minimum, Double(value) <= maximum else { return nil }
+        return switch kind {
         case .nozzle(let id): .nozzle(value, id: id)
         case .bed: .bed(value)
         case .chamber: .chamber(value)
@@ -125,7 +126,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
         let liveTools = live?.tools.sorted(by: { $0.id < $1.id }) ?? []
         let liveNozzles = live?.bambu?.nozzles.values.sorted(by: { $0.id < $1.id }) ?? []
         let savedNozzles = reading?.nozzles ?? []
-        let nozzleMax = max(100, live?.nozzleMaximum ?? 300)
+        let nozzleMax = (live?.nozzleMaximum ?? 300).rounded(.down)
         let canControlNozzle = controls.contains(.nozzle)
         let nozzlePresets: [Preset] = [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 220), .init(label: "PETG", value: 250), .init(label: "ABS", value: 260)]
 
@@ -145,6 +146,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                 } else {
                     syncNozzleTitle(tool.id, isBambu: isBambu, count: count, name: tool.name)
                 }
+                let nozzleMax = (live?.nozzleLimit(forTool: tool.id) ?? 300).rounded(.down)
                 let rawTarget = tool.temperature.target ?? (count == 1 ? live?.nozzle.target : nil)
                 let current = tool.temperature.current ?? (count == 1 ? live?.nozzle.current : nil)
                 let displayTarget = canControlNozzle ? pending.value(for: .nozzle(id: tool.id)).map(Double.init) ?? rawTarget : rawTarget
@@ -156,7 +158,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     target: displayTarget,
                     maximum: nozzleMax,
                     step: 5,
-                    presets: nozzlePresets,
+                    presets: nozzlePresets.filter { Double($0.value) <= nozzleMax },
                     isChoiceOnly: false,
                     control: canControlNozzle ? .nozzle : nil,
                     subtitleOverride: nil,
@@ -185,7 +187,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     target: displayTarget,
                     maximum: nozzleMax,
                     step: 5,
-                    presets: nozzlePresets,
+                    presets: nozzlePresets.filter { Double($0.value) <= nozzleMax },
                     isChoiceOnly: false,
                     control: canControlNozzle ? .nozzle : nil,
                     subtitleOverride: nil,
@@ -215,7 +217,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                     target: displayTarget,
                     maximum: nozzleMax,
                     step: 5,
-                    presets: nozzlePresets,
+                    presets: nozzlePresets.filter { Double($0.value) <= nozzleMax },
                     isChoiceOnly: false,
                     control: canControlNozzle ? .nozzle : nil,
                     subtitleOverride: nil
@@ -231,7 +233,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                 target: target,
                 maximum: nozzleMax,
                 step: 5,
-                presets: nozzlePresets,
+                presets: nozzlePresets.filter { Double($0.value) <= nozzleMax },
                 isChoiceOnly: false,
                 control: canControlNozzle ? .nozzle : nil,
                 subtitleOverride: nil
@@ -240,7 +242,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
 
         let bedCurrent = live?.bed.current ?? reading?.bedTemperature
         let bedTargetRaw = live?.bed.target
-        let bedMax = max(60, live?.bedMaximum ?? 120)
+        let bedMax = (live?.bedMaximum ?? 120).rounded(.down)
         if bedCurrent != nil || bedTargetRaw != nil {
             let canControl = controls.contains(.bed)
             let target = canControl ? pending.value(for: .bed).map(Double.init) ?? bedTargetRaw : bedTargetRaw
@@ -252,7 +254,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                 target: target,
                 maximum: bedMax,
                 step: 5,
-                presets: [.init(label: tr("Aus"), value: 0), .init(label: "PLA", value: 60), .init(label: "PETG", value: 80), .init(label: "ABS", value: 100)],
+                presets: [Preset(label: tr("Aus"), value: 0), .init(label: "PLA", value: 60), .init(label: "PETG", value: 80), .init(label: "ABS", value: 100)].filter { Double($0.value) <= bedMax },
                 isChoiceOnly: false,
                 control: canControl ? .bed : nil,
                 subtitleOverride: nil
@@ -261,7 +263,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
 
         let chamberCurrent = live?.chamber.current ?? reading?.chamberTemperature
         let chamberTargetRaw = live?.chamber.target
-        let chamberMax = max(30, live?.chamberMaximum ?? 60)
+        let chamberMax = (live?.chamberMaximum ?? 60).rounded(.down)
         if chamberCurrent != nil || chamberTargetRaw != nil {
             let canControl = controls.contains(.chamber)
             let target = canControl ? pending.value(for: .chamber).map(Double.init) ?? chamberTargetRaw : chamberTargetRaw
@@ -273,7 +275,7 @@ struct PrinterDeckMetric: Identifiable, Equatable {
                 target: target,
                 maximum: chamberMax,
                 step: 5,
-                presets: [.init(label: tr("Aus"), value: 0), .init(label: "45°", value: 45), .init(label: "60°", value: 60)],
+                presets: [Preset(label: tr("Aus"), value: 0), .init(label: "45°", value: 45), .init(label: "60°", value: 60)].filter { Double($0.value) <= chamberMax },
                 isChoiceOnly: false,
                 control: canControl ? .chamber : nil,
                 subtitleOverride: nil
@@ -285,15 +287,16 @@ struct PrinterDeckMetric: Identifiable, Equatable {
             for fan in fans {
                 let displayed = canControl ? (pending.value(for: .fan(id: fan.id)) ?? fan.percent) : fan.percent
                 let fTitle = fanTitle(for: fan.kind)
+                let limit = live?.fanMaximums[fan.id] ?? 100
                 items.append(PrinterDeckMetric(
                     kind: .fan(id: fan.id),
                     title: fTitle,
                     unit: "%",
                     current: Double(displayed),
                     target: nil,
-                    maximum: 100,
+                    maximum: Double(limit),
                     step: 10,
-                    presets: [.init(label: tr("Aus"), value: 0), .init(label: "50 %", value: 50), .init(label: "100 %", value: 100)],
+                    presets: [Preset(label: tr("Aus"), value: 0), .init(label: "50 %", value: 50), .init(label: "100 %", value: 100)].filter { $0.value <= limit },
                     isChoiceOnly: false,
                     control: canControl ? .fan : nil,
                     subtitleOverride: tr("Lüfter"),

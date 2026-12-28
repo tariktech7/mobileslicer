@@ -236,6 +236,40 @@ final class MultiToolTests: XCTestCase {
         XCTAssertNil(state.rack[2])
     }
 
+    func testToolLimitsFollowTheHeaterNotTheActiveTool() throws {
+        var objects = try MoonrakerObjects(["extruder", "extruder1", "extruder2", "toolhead", "heater_bed", "configfile"])
+        for active in ["extruder", "extruder1"] {
+            var snapshot = PrinterSnapshot()
+            objects.read([
+                "toolhead": ["extruder": active],
+                "extruder": ["temperature": 25], "extruder1": ["temperature": 26],
+                "extruder2": ["temperature": 27], "heater_bed": ["temperature": 20],
+                "configfile": ["settings": ["extruder": ["max_temp": 75.5], "extruder1": ["max_temp": 260.0],
+                                             "heater_bed": ["max_temp": 45.0]]]
+            ], into: &snapshot)
+            XCTAssertEqual(snapshot.nozzleMaximum, active == "extruder" ? 75.5 : 260)
+            XCTAssertEqual(snapshot.nozzleLimit(forTool: 0), 75.5)
+            XCTAssertEqual(snapshot.nozzleLimit(forTool: 1), 260)
+            XCTAssertEqual(snapshot.nozzleLimit(forTool: 2), 300)
+            XCTAssertEqual(snapshot.bedMaximum, 45)
+            XCTAssertThrowsError(try objects.script(.nozzle(76, id: 0)))
+            XCTAssertNoThrow(try objects.script(.nozzle(260, id: 1)))
+            XCTAssertThrowsError(try objects.script(.bed(46)))
+        }
+    }
+
+    func testReportedZeroIsNotReplacedByDefaultHeatLimits() throws {
+        var objects = try MoonrakerObjects(["extruder", "heater_bed", "configfile"])
+        var snapshot = PrinterSnapshot()
+        objects.read(["extruder": ["temperature": 20], "heater_bed": ["temperature": 20],
+                      "configfile": ["settings": ["extruder": ["max_temp": 0], "heater_bed": ["max_temp": 0]]]],
+                     into: &snapshot)
+        XCTAssertEqual(snapshot.nozzleLimit(forTool: 0), 0)
+        XCTAssertEqual(snapshot.bedMaximum, 0)
+        XCTAssertThrowsError(try objects.script(.nozzle(1)))
+        XCTAssertThrowsError(try objects.script(.bed(1)))
+    }
+
     func testMoonrakerSingleExtruderStillPopulatesTools() throws {
         var objects = try MoonrakerObjects(["print_stats", "virtual_sdcard", "extruder", "heater_bed", "fan"])
         var snapshot = PrinterSnapshot()

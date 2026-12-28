@@ -1,0 +1,462 @@
+--- a/Plater.hpp
++++ b/Plater.hpp
+@@ -98,7 +98,10 @@
+         std::vector<Plate>      plates;
+         int                     current_plate;
+         std::set<SelItem>       selection;
++        std::vector<double>     tower_x, tower_y;   // MobileSlicer: the prime tower of every plate
+     };
++    Snapshot snapshot(const std::string &name);
++    void     restore(Snapshot &&s);
+     std::vector<Snapshot> m_undo, m_redo;
+ };
+ 
+--- a/Plater.cpp
++++ b/Plater.cpp
+@@ -117,9 +117,28 @@
+         }
+ }
+ 
++Plater::Snapshot Plater::snapshot(const std::string &name)
++{
++    DynamicConfig &proj = Core::get().preset_bundle->project_config;
++    return {name, Model::make_copy(model()), plates, current_plate, selection,
++            proj.opt<ConfigOptionFloats>("wipe_tower_x", true)->values, proj.opt<ConfigOptionFloats>("wipe_tower_y", true)->values};
++}
++
++void Plater::restore(Snapshot &&s)
++{
++    model().assign_copy(std::move(s.model));
++    plates = std::move(s.plates);
++    current_plate = s.current_plate;
++    selection = std::move(s.selection);
++    DynamicConfig &proj = Core::get().preset_bundle->project_config;
++    proj.opt<ConfigOptionFloats>("wipe_tower_x", true)->values = std::move(s.tower_x);
++    proj.opt<ConfigOptionFloats>("wipe_tower_y", true)->values = std::move(s.tower_y);
++    Core::get().invalidate_full_config();
++}
++
+ void Plater::take_snapshot(const std::string &name)
+ {
+-    m_undo.push_back({name, Model::make_copy(model()), plates, current_plate, selection});
++    m_undo.push_back(snapshot(name));
+     if (m_undo.size() > MAX_UNDO) m_undo.erase(m_undo.begin());
+     m_redo.clear();
+ }
+@@ -129,9 +148,8 @@
+     if (m_undo.empty()) return false;
+     Snapshot s = std::move(m_undo.back());
+     m_undo.pop_back();
+-    m_redo.push_back({s.name, Model::make_copy(model()), plates, current_plate, selection});
+-    model().assign_copy(std::move(s.model));
+-    plates = std::move(s.plates); current_plate = s.current_plate; selection = std::move(s.selection);
++    m_redo.push_back(snapshot(s.name));
++    restore(std::move(s));
+     changed();
+     return true;
+ }
+@@ -141,9 +159,8 @@
+     if (m_redo.empty()) return false;
+     Snapshot s = std::move(m_redo.back());
+     m_redo.pop_back();
+-    m_undo.push_back({s.name, Model::make_copy(model()), plates, current_plate, selection});
+-    model().assign_copy(std::move(s.model));
+-    plates = std::move(s.plates); current_plate = s.current_plate; selection = std::move(s.selection);
++    m_undo.push_back(snapshot(s.name));
++    restore(std::move(s));
+     changed();
+     return true;
+ }
+@@ -207,27 +224,17 @@
+         std::vector<Snapshot> undo, redo;
+         std::string           name, path;
+         bool                  dirty, only_gcode;
+-        ConfigOptionFloats    tower_x, tower_y;
+     };
+-    DynamicConfig &proj = Core::get().preset_bundle->project_config;
+-    auto kept = std::make_shared<Kept>(Kept{{"", Model::make_copy(model()), plates, current_plate, selection},
+-        std::move(m_undo), std::move(m_redo), project_name, project_path, dirty, only_gcode,
+-        *proj.opt<ConfigOptionFloats>("wipe_tower_x", true), *proj.opt<ConfigOptionFloats>("wipe_tower_y", true)});
++    auto kept = std::make_shared<Kept>(Kept{snapshot(""), std::move(m_undo), std::move(m_redo), project_name, project_path, dirty, only_gcode});
+     m_undo.clear();
+     m_redo.clear();
+     return [this, kept] {
+-        model().assign_copy(std::move(kept->open.model));
+-        plates = std::move(kept->open.plates);
+-        current_plate = kept->open.current_plate;
+-        selection = std::move(kept->open.selection);
++        restore(std::move(kept->open));
+         m_undo = std::move(kept->undo);
+         m_redo = std::move(kept->redo);
+         project_name = kept->name;
+         project_path = kept->path;
+         only_gcode = kept->only_gcode;
+-        DynamicConfig &config = Core::get().preset_bundle->project_config;
+-        *config.opt<ConfigOptionFloats>("wipe_tower_x", true) = kept->tower_x;
+-        *config.opt<ConfigOptionFloats>("wipe_tower_y", true) = kept->tower_y;
+         changed();
+         dirty = kept->dirty;
+         Host::event("project", state());
+--- a/PrimeTower.cpp
++++ b/PrimeTower.cpp
+@@ -351,6 +351,7 @@
+     const int plate = a.at("plate");
+     if (plate < 0 || plate >= int(p.plates.size())) throw CommandError("bad plate");
+     ensure_size(int(p.plates.size()));
++    p.take_snapshot("Move Prime Tower");
+     DynamicPrintConfig &proj_cfg = project_config();
+     auto *wx = proj_cfg.opt<ConfigOptionFloats>("wipe_tower_x");
+     auto *wy = proj_cfg.opt<ConfigOptionFloats>("wipe_tower_y");
+--- a/Project.cpp
++++ b/Project.cpp
+@@ -666,7 +666,17 @@
+     return p.state();
+ }
+ 
+-// Transformations from the gizmos / the object manipulation panel: per instance (or volume) world values
++// MobileSlicer: ModelObject::ensure_on_bed moves all instances by the lowest one, so changing one lifted or sank the others
++void drop_instance(ModelObject &mo, int k)
++{
++    mo.invalidate_bounding_box();
++    if (!mo.auto_drop) return;
++    if (const double z = mo.get_instance_min_z(k); z != 0.) mo.translate_instance(k, Vec3d(0., 0., -z));
++    mo.invalidate_bounding_box();
++}
++
++// Transformations from the gizmos / the object manipulation panel: per instance (or volume) world values.
++// "all_instances": the other instances follow by the same change, like a drag of the whole object
+ static json set_transform(const json &a)
+ {
+     Plater &p = Plater::get();
+@@ -686,11 +696,26 @@
+         ModelVolume *mv = mo->volumes.at(v);
+         mv->set_transformation(apply(mv->get_transformation()));
+     } else {
+-        for (int k = (a.value("all_instances", false) ? 0 : i); k < (a.value("all_instances", false) ? int(mo->instances.size()) : i + 1); ++k)
+-            mo->instances.at(k)->set_transformation(apply(mo->instances[k]->get_transformation()));
++        const Geometry::Transformation old = mo->instances.at(i)->get_transformation(), now = apply(old);
++        mo->instances[i]->set_transformation(now);
++        if (a.value("all_instances", false))
++            for (int k = 0; k < int(mo->instances.size()); ++k) {
++                if (k == i) continue;
++                Geometry::Transformation t = mo->instances[k]->get_transformation();
++                if (a.contains("offset")) t.set_offset(t.get_offset() + now.get_offset() - old.get_offset());
++                if (a.contains("rotation")) {
++                    auto turn = [](const Geometry::Transformation &x) { return Geometry::rotation_transform(x.get_rotation()); };
++                    t.set_rotation(Geometry::extract_euler_angles(Transform3d(turn(now) * turn(old).inverse() * turn(t))));
++                }
++                if (a.contains("scale")) t.set_scaling_factor(t.get_scaling_factor().cwiseProduct(now.get_scaling_factor().cwiseQuotient(old.get_scaling_factor())));
++                if (a.contains("mirror")) t.set_mirror(t.get_mirror().cwiseProduct(now.get_mirror().cwiseProduct(old.get_mirror())));
++                mo->instances[k]->set_transformation(t);
++            }
+     }
+     mo->invalidate_bounding_box();
+-    if (a.value("drop", true)) mo->ensure_on_bed();
++    if (a.value("drop", true))
++        for (int k = 0; k < int(mo->instances.size()); ++k)
++            if (v >= 0 || k == i || a.value("all_instances", false)) drop_instance(*mo, k);
+     p.changed();
+     return p.state();
+ }
+@@ -727,27 +752,63 @@
+     return p.state();
+ }
+ 
++// Copies what is selected: a part inside its object, one instance as an object of its own, or a whole object with all
++// its instances, which keep their places to each other.
+ static json clone(const json &a)
+ {
+     Plater &p = Plater::get();
+-    int copies = a.value("copies", 1);
++    const int copies = a.value("copies", 1);
+     p.take_snapshot("Clone");
+     Model &m = p.model();
+-    std::vector<int> objs = selected_objects();
++    const std::set<SelItem> items = p.selection;
+     std::set<SelItem> new_sel;
+-    for (int o : objs) {
+-        ModelObject *src = m.objects[o];
++    std::vector<std::pair<SelItem, ModelVolume *>> new_parts;
++    for (const SelItem &s : items) {
++        ModelObject *src = m.objects[s.obj];
++        if (s.vol >= 0) {
++            const ModelVolume *part = src->volumes[s.vol];
++            const double step = part->mesh().transformed_bounding_box(part->get_matrix()).size().x() + 1.;
++            for (int c = 1; c <= copies; ++c) {
++                ModelVolume *copy = src->add_volume(*part);
++                copy->name = part->name;
++                copy->set_offset(part->get_offset() + Vec3d(step * c, 0., 0.));
++                new_parts.push_back({s, copy});
++            }
++            continue;
++        }
++        if (s.inst >= 0 && items.count({s.obj, -1, -1})) continue;
+         for (int c = 0; c < copies; ++c) {
+             ModelObject *mo = m.add_object(*src);
+             mo->name = src->name;
+-            ModelInstance *mi = mo->instances[0];
+-            BoundingBoxf3 bb = src->instance_bounding_box(0);
+-            Vec2f cell = nearest_empty_cell(p, Vec2f(mi->get_offset().x(), mi->get_offset().y()), Vec2f(float(bb.size().x() + 1), float(bb.size().y() + 1)));
+-            for (ModelInstance *inst : mo->instances) inst->set_offset(Vec3d(cell.x(), cell.y(), inst->get_offset().z()));
+-            new_sel.insert({int(m.objects.size()) - 1, -1, -1});
++            if (s.inst >= 0)
++                for (int k = int(mo->instances.size()) - 1; k >= 0; --k)
++                    if (k != s.inst) mo->delete_instance(k);
++            const int index = int(m.objects.size()) - 1;
++            p.update_plates();
++            // the instances on the current plate find a free place, the others move along
++            int ref = -1;
++            BoundingBoxf3 bb;
++            for (int pass = 0; pass < 2 && ref < 0; ++pass)
++                for (int k = 0; k < int(mo->instances.size()); ++k)
++                    if (pass == 1 || p.plate_of(index, k) == p.current_plate) {
++                        if (ref < 0) ref = k;
++                        bb.merge(mo->instance_bounding_box(k));
++                    }
++            const Vec3d from = mo->instances[ref]->get_offset();
++            const Vec2f cell = nearest_empty_cell(p, Vec2f(from.x(), from.y()), Vec2f(float(bb.size().x() + 1), float(bb.size().y() + 1)));
++            const Vec3d shift(cell.x() - from.x(), cell.y() - from.y(), 0.);
++            for (ModelInstance *inst : mo->instances) inst->set_offset(inst->get_offset() + shift);
++            mo->invalidate_bounding_box();
++            new_sel.insert({index, -1, -1});
+             p.update_plates();
+         }
+     }
++    for (auto &[s, copy] : new_parts) m.objects[s.obj]->sort_volumes(true);   // a negative part only cuts the parts before it
++    for (auto &[s, copy] : new_parts) {
++        ModelObject *mo = m.objects[s.obj];
++        new_sel.insert({s.obj, s.inst, int(std::find(mo->volumes.begin(), mo->volumes.end(), copy) - mo->volumes.begin())});
++        for (int k = 0; k < int(mo->instances.size()); ++k) drop_instance(*mo, k);
++    }
+     p.selection = new_sel;
+     p.changed();
+     return p.state();
+@@ -875,10 +936,7 @@
+         return result;
+     if (dlg.get_checkbox_state())
+         core.app_config->set("save_project_choise", result == wxID_YES ? "yes" : "no");
+-    if (result == wxID_YES && !save_project_through_app()) {
+-        if (choise.empty()) return wxID_CANCEL;
+-        result = wxID_NO;
+-    }
++    if (result == wxID_YES && !save_project_through_app()) return wxID_CANCEL;   // MobileSlicer: also with a remembered choice, or the project is lost
+     p.dirty = false;
+     return result;
+ }
+@@ -908,20 +966,23 @@
+ }
+ 
+ // Plater::duplicate_plate / PartPlateList::duplicate_plate: a new plate with copies of the objects on this one, at the
+-// same place relative to the plate (the copies keep all their instances, as upstream does)
++// same place relative to the plate
+ static json plate_duplicate(const json &a)
+ {
+     Plater &p = Plater::get();
+     const int index = a.value("plate", p.current_plate);
+     p.take_snapshot("Duplicate Plate");
+     std::set<int> objs;
+-    for (auto &[o, inst] : p.plates[index].instances) objs.insert(o);
++    const std::set<std::pair<int, int>> on_plate = p.plates[index].instances;
++    for (auto &[o, inst] : on_plate) objs.insert(o);
+     p.resize_plates(p.plates.size() + 1);
+     const int new_index = int(p.plates.size()) - 1;
+     const Vec3d plate_to_plate_offset = p.plate_origin(new_index) - p.plate_origin(index);
+     Model &m = p.model();
+     for (int o : objs) {
+         ModelObject *object_copy = m.add_object(*m.objects[o]);
++        for (int k = int(object_copy->instances.size()) - 1; k >= 0; --k)   // MobileSlicer: not the ones on other plates
++            if (!on_plate.count({o, k})) object_copy->delete_instance(k);
+         for (ModelInstance *inst : object_copy->instances) inst->set_offset(inst->get_offset() + plate_to_plate_offset);
+         object_copy->invalidate_bounding_box();
+         // Model::add_object hands the source's backup id to a copy made in the same model: both meshes are backed up
+@@ -941,8 +1002,8 @@
+     p.take_snapshot("Delete Plate");
+     Model &m = p.model();
+     // PartPlateList::delete_plate: its objects are deleted, later plates move one slot back
+-    std::set<int, std::greater<int>> objs;
+-    for (auto &[o, inst] : p.plates[i].instances) objs.insert(o);
++    // MobileSlicer: only what lies on it, an object can have instances on other plates
++    const std::set<std::pair<int, int>, std::greater<std::pair<int, int>>> gone(p.plates[i].instances.begin(), p.plates[i].instances.end());
+     std::vector<Vec3d> old_origins;
+     for (size_t k = 0; k < p.plates.size(); ++k) old_origins.push_back(p.plate_origin(int(k)));
+     std::vector<std::set<std::pair<int, int>>> members;
+@@ -957,7 +1018,19 @@
+         if (d.norm() > EPSILON)
+             for (auto &[o, inst] : members[k]) m.objects[o]->instances[inst]->set_offset(m.objects[o]->instances[inst]->get_offset() + d);
+     }
+-    for (int o : objs) m.delete_object(size_t(o));
++    for (auto &[o, inst] : gone) {
++        if (m.objects[o]->instances.size() == 1) m.delete_object(size_t(o));
++        else m.objects[o]->delete_instance(inst);
++    }
++    // the prime tower and the pauses of the later plates move along
++    DynamicPrintConfig &proj_cfg = Core::get().preset_bundle->project_config;
++    for (const char *key : {"wipe_tower_x", "wipe_tower_y"})
++        if (auto *o = proj_cfg.option<ConfigOptionFloats>(key); o && int(o->values.size()) > std::max(i, 1)) o->values.erase(o->values.begin() + i);
++    Core::get().invalidate_full_config();
++    decltype(m.plates_custom_gcodes) codes;
++    for (auto &[plate, info] : m.plates_custom_gcodes)
++        if (plate != i) codes[plate > i ? plate - 1 : plate] = info;
++    m.plates_custom_gcodes = std::move(codes);
+     p.selection.clear();
+     p.current_plate = std::min(i, int(p.plates.size()) - 1);
+     p.changed();
+--- a/Arrange.cpp
++++ b/Arrange.cpp
+@@ -97,6 +97,8 @@
+     ap.translation(Y) += scaled<double>(p.plate_stride_y() * ap.row);
+ }
+ 
++void drop_instance(Slic3r::ModelObject &mo, int k);   // Project.cpp
++
+ static json arrange(const json &a)
+ {
+     Core &core = Core::get();
+@@ -128,7 +130,7 @@
+             if (only_plate) {
+                 // ArrangeJob::prepare_partplate + preprocess_arrange_polygon_other_locked
+                 bool in_plate = plate == cur;
+-                if (in_plate || !mi->printable) {
++                if (in_plate) {   // MobileSlicer: what is switched off on another plate stays there
+                     auto &cont = mi->printable ? selected : unprintable;
+                     (mi->printable ? sel_inst : unprint_inst).push_back(mi);
+                     ap.itemid = int(cont.size());
+@@ -240,7 +242,11 @@
+         post(ap);
+         unprint_inst[k]->apply_arrange_result(ap.translation.cast<double>(), ap.rotation);
+     }
+-    for (ModelObject *mo : model.objects) { mo->invalidate_bounding_box(); mo->ensure_on_bed(); }
++    for (auto *moved : {&sel_inst, &unprint_inst})
++        for (ModelInstance *mi : *moved) {
++            ModelObject *mo = mi->get_object();
++            drop_instance(*mo, int(std::find(mo->instances.begin(), mo->instances.end(), mi) - mo->instances.begin()));
++        }
+     // rebuild_plates_after_arrangement: drop trailing empty, unlocked plates
+     p.update_plates();
+     if (!only_plate)
+@@ -258,19 +264,22 @@
+     Plater &p = Plater::get();
+     Model &model = p.model();
+     const DynamicPrintConfig &config = core.full_config();
++    // MobileSlicer: only the selected instances, without a selection the current plate
++    std::set<std::pair<int, int>> chosen;
++    if (!a.contains("plate"))
++        for (auto &s : p.selection)
++            for (int k = 0; k < int(model.objects[s.obj]->instances.size()); ++k)
++                if (s.inst < 0 || s.inst == k) chosen.insert({s.obj, k});
++    if (chosen.empty()) chosen = p.plates[a.value("plate", p.current_plate)].instances;
+     std::set<int> objs;
+-    if (a.contains("plate")) {
+-        for (auto &[o, i] : p.plates[a["plate"].get<int>()].instances) objs.insert(o);
+-    } else
+-        for (auto &s : p.selection) objs.insert(s.obj);
+-    if (objs.empty()) for (int o = 0; o < int(model.objects.size()); ++o) objs.insert(o);
++    for (auto &c : chosen) objs.insert(c.first);
+     p.take_snapshot("Orient");
+     orientation::OrientMeshs selected, unselected;
+     for (int oi : objs) {
+         ModelObject *obj = model.objects[oi];
+         for (int ii = 0; ii < int(obj->instances.size()); ++ii) {
+             int plate = p.plate_of(oi, ii);
+-            if (plate >= 0 && p.plates[plate].locked) continue;
++            if (!chosen.count({oi, ii}) || (plate >= 0 && p.plates[plate].locked)) continue;
+             ModelInstance *instance = obj->instances[ii];
+             orientation::OrientMesh om;
+             om.name = obj->name;
+@@ -282,11 +291,10 @@
+                 else if (dir == FanDirection::fdRight) { om.cooling_direction = {1, 0, 0}; om.has_cooling_fan = true; }
+                 else { om.cooling_direction = {-1, 0, 0}; om.has_cooling_fan = true; }
+             }
+-            om.setter = [instance](const orientation::OrientMesh &r) {
++            om.setter = [instance, ii](const orientation::OrientMesh &r) {
+                 instance->rotate(r.rotation_matrix);
+                 instance->rotate(r.rotation_matrix_vertical);
+-                instance->get_object()->invalidate_bounding_box();
+-                instance->get_object()->ensure_on_bed();
++                drop_instance(*instance->get_object(), ii);
+             };
+             (obj->printable ? selected : unselected).emplace_back(std::move(om));
+         }
+--- a/ProjectIO.cpp
++++ b/ProjectIO.cpp
+@@ -291,6 +291,18 @@
+     if (!ok) throw CommandError(_u8L("Failed to save the project.\nPlease check whether the folder exists online or if other programs have the project file open."));
+ }
+ 
++// MobileSlicer: "keep_dirty": the app still has to put the file in its place. project.mark_saved tells that it is there.
++static unsigned s_saved_edits = 0;
++json mark_saved(const json &)
++{
++    Plater &p = Plater::get();
++    if (p.edits == s_saved_edits) {
++        Slic3r::remove_backup(p.model(), false);
++        p.dirty = false;
++    }
++    return p.state();
++}
++
+ // Plater::save_project
+ json save_project(const json &a)
+ {
+@@ -300,10 +312,11 @@
+     SaveStrategy strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
+     if (core.app_config->get_bool("export_sources_full_pathnames")) strategy = strategy | SaveStrategy::FullPathSources;
+     export_3mf(path, strategy, -1, a.value("pictures", true));
+-    Slic3r::remove_backup(p.model(), false);   // Plater::export_3mf: a saved project is not offered for restoring
++    if (!a.value("keep_dirty", false)) Slic3r::remove_backup(p.model(), false);   // Plater::export_3mf: a saved project is not offered for restoring
+     add_to_recent_projects(path);
+     if (a.contains("name")) p.project_name = fs::path(a["name"].get<std::string>()).stem().string();
+-    p.dirty = false;
++    s_saved_edits = p.edits;
++    if (!a.value("keep_dirty", false)) p.dirty = false;
+     json st = p.state();
+     Host::event("project", st);
+     return st;
+@@ -442,16 +455,34 @@
+     fs::path tmp = fs::path(temporary_dir()) / "save_project.3mf";
+     SaveStrategy strategy = SaveStrategy::SplitModel | SaveStrategy::ShareMesh;
+     if (Core::get().app_config->get_bool("export_sources_full_pathnames")) strategy = strategy | SaveStrategy::FullPathSources;
+-    export_3mf(tmp.string(), strategy, -1);
+     bool ok = false;
++    try {
++        export_3mf(tmp.string(), strategy, -1);
++        ok = true;
++    } catch (const std::exception &ex) {
++        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": " << ex.what();
++    }
++    // MobileSlicer: saved only when every byte arrived, a full disk cuts the copy short
+     if (FILE *out = fdopen(fd, "wb")) {
+         std::ifstream in(tmp.string(), std::ios::binary);
+         char buf[1 << 16];
+-        while (in.read(buf, sizeof(buf)) || in.gcount() > 0) fwrite(buf, 1, size_t(in.gcount()), out);
+-        ok = fclose(out) == 0;
+-    } else
++        size_t written = 0;
++        while (ok && (in.read(buf, sizeof(buf)) || in.gcount() > 0)) {
++            const size_t got = size_t(in.gcount());
++            ok = fwrite(buf, 1, got, out) == got;
++            written += got;
++        }
++        ok = fclose(out) == 0 && ok;
++        boost::system::error_code size_error;
++        const auto size = fs::file_size(tmp, size_error);
++        ok = ok && !size_error && written > 0 && written == size;
++    } else {
+         ::close(fd);
+-    fs::remove(tmp);
++        ok = false;
++    }
++    boost::system::error_code remove_error;
++    fs::remove(tmp, remove_error);
++    Host::event("project_saved", {{"ok", ok}});   // the app then keeps the file or removes the broken one
+     if (!ok) return false;
+     if (ans.contains("name")) p.project_name = fs::path(ans["name"].get<std::string>()).stem().string();
+     p.dirty = false;
+@@ -464,6 +495,7 @@
+ 
+ static Commands reg({
+     {"project.save", save_project},
++    {"project.mark_saved", mark_saved},
+     {"project.export_sliced", export_sliced},
+     {"export.stl", export_stl},
+     {"export.generic_3mf", export_generic_3mf},

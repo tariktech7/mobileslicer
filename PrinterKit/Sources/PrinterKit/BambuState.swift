@@ -439,6 +439,7 @@ struct BambuControls: Equatable, Sendable {
 
     func fill(_ snapshot: inout PrinterSnapshot) {
         snapshot.fans = fans.values.sorted { $0.id < $1.id }
+        snapshot.fanMaximums = fanLimits
         snapshot.speedPercent = speed
         snapshot.speedChoices = Self.speeds
         snapshot.nozzleMaximum = nozzleMaximum

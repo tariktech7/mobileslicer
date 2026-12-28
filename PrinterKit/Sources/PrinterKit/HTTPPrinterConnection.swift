@@ -272,7 +272,25 @@ private struct PrinterHTTPClient: Sendable, RedactedPrinterClient {
         return parts.url
     }
 
+    private func checkStartStatus() async throws {
+        let state: String?
+        do {
+            switch kind {
+            case .moonraker:
+                let query = [URLQueryItem(name: "print_stats", value: "state")]
+                let data = try Self.object(await send(request("printer/objects/query", query: query)))
+                let status = (data["result"] as? [String: Any])?["status"] as? [String: Any]
+                state = (status?["print_stats"] as? [String: Any])?["state"] as? String
+            case .octoPrint:
+                let job = try Self.object(await send(request("api/job")))
+                state = job["state"] as? String
+            }
+        } catch { throw PrinterConnectionError.startStatusUnavailable }
+        try PrinterSnapshot.requireReadyToStart(Self.status(state), afterFailure: kind == .moonraker)
+    }
+
     func command(_ action: String, path: String? = nil) async throws {
+        if action == "start" { try await checkStartStatus() }
         switch kind {
         case .moonraker:
             let query = path.map { [URLQueryItem(name: "filename", value: $0)] } ?? []
@@ -666,7 +684,7 @@ public actor HTTPPrinterConnection: PrinterConnection, CustomStringConvertible, 
         switch setting {
         case .nozzle(let value, let id):
             let knownTool = status.tools.contains(where: { $0.id == id }) || (status.tools.isEmpty && id == 0)
-            let limit = objects?.nozzleMaximum(forTool: id) ?? status.nozzleMaximum ?? 300
+            let limit = status.nozzleLimit(forTool: id)
             valid = knownTool && value >= 0 && Double(value) <= limit
         case .bed(let value): valid = value >= 0 && Double(value) <= (status.bedMaximum ?? 120)
         case .chamber: valid = false

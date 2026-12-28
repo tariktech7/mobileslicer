@@ -226,7 +226,8 @@ private struct EditorMoreView: View {
                             Button(axis.title) {
                                 Task {
                                     guard let current = model.editTarget else { return }
-                                    if await model.editProject({ try await $0.mirror(current, axis: axis) }) { dismiss() }
+                                    let whole = model.editsWholeObject
+                                    if await model.editProject({ try await $0.mirror(current, axis: axis, whole: whole) }) { dismiss() }
                                 }
                             }
                         }

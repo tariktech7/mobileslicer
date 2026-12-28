@@ -109,6 +109,110 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertEqual(library.projects(), [old])
     }
 
+    func testStorePreservesCompleteOldStateOnEveryFailure() async throws {
+        let initial = ProjectLibrary(folder: folder)
+        let id = UUID()
+        let old = SavedProject(id: id, name: "Alt", printer: "H2D", plates: 1, changed: Date(timeIntervalSince1970: 100))
+        try await initial.store(old) { file, picture in
+            try Data("alt-3mf".utf8).write(to: file)
+            try Data("alt-png".utf8).write(to: picture)
+        }
+        let next = SavedProject(id: id, name: "Neu", printer: "X1C", plates: 2, changed: Date(timeIntervalSince1970: 200))
+        let home = initial.file(id).deletingLastPathComponent()
+
+        func assertOldIntact() throws {
+            let reopened = ProjectLibrary(folder: folder)
+            XCTAssertEqual(reopened.projects(), [old])
+            XCTAssertEqual(try String(contentsOf: reopened.file(id), encoding: .utf8), "alt-3mf")
+            XCTAssertEqual(try String(contentsOf: reopened.picture(id), encoding: .utf8), "alt-png")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path).sorted(),
+                           ["info.json", "picture.png", "project.3mf"])
+        }
+
+        // 1. Error while writing 3MF and picture (partial files).
+        do {
+            try await initial.store(next) { file, picture in
+                try Data("halb".utf8).write(to: file)
+                try Data("kaputt".utf8).write(to: picture)
+                throw Failed()
+            }
+            XCTFail("Fehler beim Schreiben verschluckt")
+        } catch is Failed {}
+        try assertOldIntact()
+
+        // 2. Out-of-space error is preserved and leaves the old project untouched.
+        do {
+            try await initial.store(next) { file, _ in
+                try Data("voll".utf8).write(to: file)
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            XCTFail("Speicher-voll-Fehler verschluckt")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileWriteOutOfSpace)
+        }
+        try assertOldIntact()
+
+        // 3. Empty 3MF file must fail instead of replacing the valid project.
+        do {
+            try await initial.store(next) { file, picture in
+                try Data().write(to: file)
+                try Data("neu-png".utf8).write(to: picture)
+            }
+            XCTFail("Leere 3MF wurde übernommen")
+        } catch {}
+        try assertOldIntact()
+
+        // 4. Failure right before replacing project.3mf.
+        do {
+            try await initial.store(next, beforeStep: { if $0 == .beforeMoveFile { throw Failed() } }, write: write("neu-3mf"))
+            XCTFail("Fehler vor project.3mf-Umbenennung verschluckt")
+        } catch is Failed {}
+        try assertOldIntact()
+
+        // 5. Failure right before replacing info.json (after project.3mf was moved) rolls back completely.
+        do {
+            try await initial.store(next, beforeStep: { if $0 == .beforeMoveInfo { throw Failed() } }, write: write("neu-3mf"))
+            XCTFail("Fehler vor info.json-Umbenennung verschluckt")
+        } catch is Failed {}
+        try assertOldIntact()
+
+        // 6. Failure only while updating the picture keeps the save successful and preserves the old picture.
+        try await initial.store(next, beforeStep: { if $0 == .beforeMovePicture { throw Failed() } }) { file, picture in
+            try Data("neu-3mf".utf8).write(to: file)
+            try Data("neu-png".utf8).write(to: picture)
+        }
+        let reopenedAfterPictureFailure = ProjectLibrary(folder: folder)
+        XCTAssertEqual(reopenedAfterPictureFailure.projects(), [next])
+        XCTAssertEqual(try String(contentsOf: reopenedAfterPictureFailure.file(id), encoding: .utf8), "neu-3mf")
+        XCTAssertEqual(try String(contentsOf: reopenedAfterPictureFailure.picture(id), encoding: .utf8), "alt-png")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path).sorted(),
+                       ["info.json", "picture.png", "project.3mf"])
+
+        // 7. Empty picture write preserves the existing thumbnail while committing the new project.
+        let newest = SavedProject(id: id, name: "Neust", printer: "X1C", plates: 2, changed: Date(timeIntervalSince1970: 300))
+        try await reopenedAfterPictureFailure.store(newest) { file, picture in
+            try Data("neust-3mf".utf8).write(to: file)
+            try Data().write(to: picture)
+        }
+        let reopenedAfterEmptyPicture = ProjectLibrary(folder: folder)
+        XCTAssertEqual(reopenedAfterEmptyPicture.projects(), [newest])
+        XCTAssertEqual(try String(contentsOf: reopenedAfterEmptyPicture.file(id), encoding: .utf8), "neust-3mf")
+        XCTAssertEqual(try String(contentsOf: reopenedAfterEmptyPicture.picture(id), encoding: .utf8), "alt-png")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path).sorted(),
+                       ["info.json", "picture.png", "project.3mf"])
+
+        // 8. Brand-new project failing before commit leaves no folder behind.
+        let freshID = UUID()
+        let fresh = SavedProject(id: freshID, name: "Frisch", printer: nil, plates: 1, changed: Date(timeIntervalSince1970: 400))
+        do {
+            try await reopenedAfterEmptyPicture.store(fresh, beforeStep: { if $0 == .beforeMoveInfo { throw Failed() } }, write: write("frisch"))
+            XCTFail("Fehler bei neuem Projekt verschluckt")
+        } catch is Failed {}
+        let freshHome = reopenedAfterEmptyPicture.file(freshID).deletingLastPathComponent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshHome.path))
+        XCTAssertEqual(ProjectLibrary(folder: folder).projects(), [newest])
+    }
+
     func testASliceWarningTellsWhetherSupportHelps() throws {
         for (json, expected) in [(#"{"state":"warning","plate":1,"text":"x","level":0,"needs_support":true}"#, true),
                                  (#"{"state":"warning","plate":1,"text":"x"}"#, false)] {

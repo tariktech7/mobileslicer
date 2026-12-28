@@ -17,9 +17,11 @@ final class ProjectStore {
     private(set) var projects: [SavedProject] = []
     fileprivate(set) var saving = false
     fileprivate var unsaved = false
+    fileprivate var editRevision: UInt64 = 0
     fileprivate var timer: Task<Void, Never>?
     fileprivate var lastDuration = Duration.zero
     fileprivate var reported = false
+    fileprivate var backgroundTask = UIBackgroundTaskIdentifier.invalid
     let library: ProjectLibrary?
 
     init() {
@@ -36,6 +38,7 @@ extension Workspace {
     /// Call after every change of the project or its settings.
     func projectEdited() {
         store.unsaved = true
+        store.editRevision &+= 1
         store.timer?.cancel()
         // Large projects take longer to write, so they are written less often.
         let pause = max(.seconds(3), store.lastDuration * 8)
@@ -53,7 +56,7 @@ extension Workspace {
     }
 
     /// Writes the open project if it has changes. Waits for a running save.
-    func saveNow(beforeReplacing: Bool = false) async {
+    func saveNow(beforeReplacing: Bool = false, allowPictures: Bool = true) async {
         while store.saving { try? await Task.sleep(for: .milliseconds(50)) }
         // Scene changes and a queued timer can arrive while project.load is replacing the core's document.
         guard !loading || beforeReplacing, store.unsaved, calibrationDocument != syncDocumentID,
@@ -61,8 +64,9 @@ extension Workspace {
               project.shouldAutosave(alreadySaved: store.projects.contains { $0.id == syncDocumentID }) else { return }
         store.timer?.cancel()
         store.saving = true
-        store.unsaved = false
+        let savedRevision = store.editRevision
         let saved = SavedProject(id: syncDocumentID, name: suggestedFileName, printer: profileModel, plates: project.plates.count)
+        let pictures = allowPictures && UIApplication.shared.applicationState == .active
         let clock = ContinuousClock(), start = clock.now
         defer {
             store.lastDuration = clock.now - start
@@ -70,27 +74,52 @@ extension Workspace {
         }
         do {
             try await library.store(saved) { file, picture in
-                let pictures = UIApplication.shared.applicationState != .background
                 try await engine.saveCopy(to: file, pictures: pictures)
                 if pictures && !project.objects.isEmpty { _ = try? await engine.writePicture(of: file, to: picture) }
             }
             if project.objects.isEmpty { try? FileManager.default.removeItem(at: library.picture(saved.id)) }
+            _ = try? await engine.markSaved()
+            if store.editRevision == savedRevision { store.unsaved = false }
             store.reported = false
             store.refresh()
         } catch {
             store.unsaved = true
-            if !store.reported { problem = tr("Das Projekt konnte nicht automatisch gesichert werden: \(error.localizedDescription)") }
+            if !store.reported {
+                problem = Self.isOutOfSpace(error, at: library.file(saved.id).deletingLastPathComponent().deletingLastPathComponent())
+                    ? tr("Nicht genug Speicherplatz, um das Projekt zu sichern. Gib Speicher frei, damit keine Änderungen verloren gehen.")
+                    : tr("Das Projekt konnte nicht automatisch gesichert werden: \(error.localizedDescription)")
+            }
             store.reported = true
         }
     }
 
+    /// The core only says that writing failed, so the free space counts too.
+    private static func isOutOfSpace(_ error: any Error, at folder: URL) -> Bool {
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace { return true }
+        let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        return (free ?? .max) < 50_000_000
+    }
+
+    private func endBackgroundSaveTask() {
+        guard store.backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(store.backgroundTask)
+        store.backgroundTask = .invalid
+    }
+
     /// iOS may end the app any time after it left the screen.
     func saveForBackground() {
-        guard store.unsaved, !slicing else { return }
-        var id = UIBackgroundTaskIdentifier.invalid
-        let end = { if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
-        id = UIApplication.shared.beginBackgroundTask(withName: "Projekt sichern") { end() }
-        Task { await saveNow(); end() }
+        guard store.unsaved || store.saving, !slicing else { return }
+        endBackgroundSaveTask()
+        store.backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Projekt sichern") { [weak self] in
+            self?.endBackgroundSaveTask()
+        }
+        let taskID = store.backgroundTask
+        Task { [weak self] in
+            defer {
+                if let self, self.store.backgroundTask == taskID { self.endBackgroundSaveTask() }
+            }
+            await self?.saveNow(allowPictures: false)
+        }
     }
 
     func resume(_ saved: SavedProject) async {

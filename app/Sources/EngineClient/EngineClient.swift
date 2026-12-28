@@ -163,11 +163,21 @@ public final class EngineClient: Sendable {
         return try await call("project.save", ["path": .string(file.path), "name": .string(file.lastPathComponent)])
     }
 
-    /// Saves without renaming the open project. The core then counts it as saved and no longer asks before it opens another.
+    /// Saves without renaming the open project and keeps it unsaved until `markSaved()` confirms storage.
     /// Without `pictures` nothing is drawn, which iOS does not allow in the background.
     public func saveCopy(to file: URL, pictures: Bool = true) async throws {
         guard ModelFormat(file: file) == .threeMF else { throw EngineError.invalidFile }
-        let _: Project = try await call("project.save", ["path": .string(file.path), "pictures": .bool(pictures)])
+        let _: Project = try await call("project.save", [
+            "path": .string(file.path),
+            "pictures": .bool(pictures),
+            "keep_dirty": .bool(true)
+        ])
+    }
+
+    /// Marks the open project as saved if nothing changed since the last `saveCopy`.
+    @discardableResult
+    public func markSaved() async throws -> Project {
+        try await call("project.mark_saved")
     }
 
     /// Writes the picture of the first plate. false when the 3MF has none.

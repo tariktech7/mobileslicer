@@ -16,6 +16,15 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.1.6",
+          "buildVersion": "23",
+          "date": "2026-12-28",
+          "localizedDescription": "../../build/notiz-1.1.6.txt",
+          "size": 109311415,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.6/MobileSlicer.ipa"
+        },
+        {
           "version": "1.1.5",
           "buildVersion": "22",
           "date": "2026-12-28",

@@ -121,7 +121,50 @@
  "  fragment_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
 --- a/src/ViewerImpl.cpp
 +++ b/src/ViewerImpl.cpp
-@@ -520,7 +520,14 @@
+@@ -340,6 +340,9 @@
+     return ret;
+ }
+ 
++// MobileSlicer: count % width is zero when the last row is full, then its toolpaths were missing
++static size_t last_row(size_t count, size_t w, size_t h) { return count - w * (h - 1); }
++
+ void ViewerImpl::TextureData::init(size_t vertices_count)
+ {
+     if (vertices_count == 0)
+@@ -402,8 +405,8 @@
+             // the last row is only partially fitted with data, send it separately
+             glsafe(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_FLOAT, nullptr));
+             glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h - 1), GL_RGBA, GL_FLOAT, &positions[offset]));
+-            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(remaining % w), 1, GL_RGBA, GL_FLOAT, &positions[offset + w * (h - 1)]));
+-            m_tex_ids[i].positions.second = w * (h - 1) + remaining % w;
++            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(last_row(remaining, w, h)), 1, GL_RGBA, GL_FLOAT, &positions[offset + w * (h - 1)]));
++            m_tex_ids[i].positions.second = w * (h - 1) + last_row(remaining, w, h);
+         }
+         m_positions_size += m_tex_ids[i].positions.second * sizeof(Vec4);
+ 
+@@ -455,8 +458,8 @@
+             // the last row is only partially fitted with data, send it separately
+             glsafe(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_FLOAT, nullptr));
+             glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h - 1), GL_RGBA, GL_FLOAT, &heights_widths_angles[offset]));
+-            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(remaining % w), 1, GL_RGBA, GL_FLOAT, &heights_widths_angles[offset + w * (h - 1)]));
+-            m_tex_ids[i].heights_widths_angles.second = w * (h - 1) + remaining % w;
++            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(last_row(remaining, w, h)), 1, GL_RGBA, GL_FLOAT, &heights_widths_angles[offset + w * (h - 1)]));
++            m_tex_ids[i].heights_widths_angles.second = w * (h - 1) + last_row(remaining, w, h);
+         }
+         m_height_width_angle_size += m_tex_ids[i].heights_widths_angles.second * sizeof(Vec4);
+ 
+@@ -508,8 +511,8 @@
+             // the last row is only partially fitted with data, send it separately
+             glsafe(glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RED, GL_FLOAT, nullptr));
+             glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h - 1), GL_RED, GL_FLOAT, &colors[offset]));
+-            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(remaining % w), 1, GL_RED, GL_FLOAT, &colors[offset + w * (h - 1)]));
+-            m_tex_ids[i].colors.second = w * (h - 1) + remaining % w;
++            glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(last_row(remaining, w, h)), 1, GL_RED, GL_FLOAT, &colors[offset + w * (h - 1)]));
++            m_tex_ids[i].colors.second = w * (h - 1) + last_row(remaining, w, h);
+         }
+         m_colors_size += m_tex_ids[i].colors.second * sizeof(float);
+ 
+@@ -520,7 +523,14 @@
      glsafe(glPixelStorei(GL_UNPACK_ALIGNMENT, curr_unpack_alignment));
  }
  
@@ -137,7 +180,7 @@
  {
      if (m_count == 0)
          return;
-@@ -528,6 +535,7 @@
+@@ -528,6 +538,7 @@
      for (TexIds& ids : m_tex_ids) {
          delete_textures(ids.enabled_segments.first);
          ids.enabled_segments.second = 0;
@@ -145,7 +188,12 @@
      }
  
      m_enabled_segments_size = 0;
-@@ -551,6 +559,9 @@
+@@ -547,10 +558,13 @@
+     std::vector<uint32_t> curr_segments;
+     for (size_t i = 0; i < enabled_segments.size(); ++i) {
+         uint32_t seg = enabled_segments[i];
+-        const bool new_tex = static_cast<size_t>(seg) > (curr_tex_id + 1) * tex_capacity;
++        const bool new_tex = static_cast<size_t>(seg) >= (curr_tex_id + 1) * tex_capacity;
          if (!new_tex)
              curr_segments.push_back(seg - static_cast<uint32_t>(curr_tex_id * tex_capacity));
          if (i + 1 == enabled_segments.size() || new_tex) {
@@ -155,7 +203,38 @@
              const auto [w, h] = width_height(curr_segments.size());
  
              glsafe(glGenTextures(1, &m_tex_ids[curr_tex_id].enabled_segments.first));
-@@ -1104,6 +1115,21 @@
+@@ -571,8 +585,8 @@
+                 else {
+                     // the last row is only partially fitted with data, send it separately
+                     glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h - 1), GL_RED_INTEGER, GL_UNSIGNED_INT, curr_segments.data()));
+-                    glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(curr_segments.size() % w), 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &curr_segments[w * (h - 1)]));
+-                    m_tex_ids[curr_tex_id].enabled_segments.second = w * (h - 1) + curr_segments.size() % w;
++                    glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(last_row(curr_segments.size(), w, h)), 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &curr_segments[w * (h - 1)]));
++                    m_tex_ids[curr_tex_id].enabled_segments.second = w * (h - 1) + last_row(curr_segments.size(), w, h);
+                 }
+             }
+             m_enabled_segments_size += m_tex_ids[curr_tex_id].enabled_segments.second * sizeof(uint32_t);
+@@ -615,7 +629,7 @@
+     std::vector<uint32_t> curr_options;
+     for (size_t i = 0; i < enabled_options.size(); ++i) {
+         uint32_t opt = enabled_options[i];
+-        const bool new_tex = static_cast<size_t>(opt) > (curr_tex_id + 1) * tex_capacity;
++        const bool new_tex = static_cast<size_t>(opt) >= (curr_tex_id + 1) * tex_capacity;
+         if (!new_tex)
+             curr_options.push_back(opt - static_cast<uint32_t>(curr_tex_id * tex_capacity));
+         if (i + 1 == enabled_options.size() || new_tex) {
+@@ -639,8 +653,8 @@
+                 else {
+                     // the last row is only partially fitted with data, send it separately
+                     glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h - 1), GL_RED_INTEGER, GL_UNSIGNED_INT, curr_options.data()));
+-                    glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(curr_options.size() % w), 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &curr_options[w * (h - 1)]));
+-                    m_tex_ids[curr_tex_id].enabled_options.second = w * (h - 1) + curr_options.size() % w;
++                    glsafe(glTexSubImage2D(GL_TEXTURE_2D, 0, 0, static_cast<GLsizei>(h - 1), static_cast<GLsizei>(last_row(curr_options.size(), w, h)), 1, GL_RED_INTEGER, GL_UNSIGNED_INT, &curr_options[w * (h - 1)]));
++                    m_tex_ids[curr_tex_id].enabled_options.second = w * (h - 1) + last_row(curr_options.size(), w, h);
+                 }
+             }
+             m_enabled_options_size += m_tex_ids[curr_tex_id].enabled_options.second * sizeof(uint32_t);
+@@ -1104,6 +1118,21 @@
          }
      }
  
@@ -177,7 +256,7 @@
      // Populate layer_duration for each vertex from the accumulated layer times
      for (PathVertex& v : m_vertices) {
          v.layer_duration = m_layers.get_layer_time(m_settings.time_mode, static_cast<size_t>(v.layer_id));
-@@ -1278,7 +1304,23 @@
+@@ -1278,7 +1307,23 @@
      }
  
  #ifdef ENABLE_OPENGL_ES
@@ -202,7 +281,7 @@
      m_texture_data.set_enabled_options(enabled_options);
  #else
      m_enabled_segments_count = enabled_segments.size();
-@@ -2025,8 +2067,14 @@
+@@ -2025,8 +2070,14 @@
      m_layer_time_range[0].reset(); // ColorRange::EType::Linear
      m_layer_time_range[1].reset(); // ColorRange::EType::Logarithmic
  
@@ -217,7 +296,7 @@
          if (v.is_extrusion()) {
              m_height_range.update(round_to_bin(v.height));
              if (!v.is_custom_gcode() || m_settings.extrusion_roles_visibility[size_t(EGCodeExtrusionRole::Custom)]) {
-@@ -2052,10 +2100,11 @@
+@@ -2052,10 +2103,11 @@
          }
      }
  
@@ -232,7 +311,7 @@
          }
      }
  
-@@ -2163,9 +2212,12 @@
+@@ -2163,9 +2215,12 @@
      glsafe(glGetIntegerv(GL_TEXTURE_BINDING_2D, &curr_bound_texture));
  
      const size_t tex_count = m_texture_data.get_count();

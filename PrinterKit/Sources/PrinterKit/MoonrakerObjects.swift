@@ -224,14 +224,16 @@ struct MoonrakerObjects: Sendable {
             }
             for (section, rawSection) in settings {
                 guard let dict = rawSection as? [String: Any] else { continue }
-                if let maxTemp = Self.doubleValue(dict["max_temp"]), maxTemp > 0, maxTemp <= 600 {
+                if let maxTemp = Self.doubleValue(dict["max_temp"]), maxTemp >= 0, maxTemp <= 600 {
                     nozzleMaximums[section] = maxTemp
                 }
                 if let diameter = Self.doubleValue(dict["nozzle_diameter"]), diameter > 0, diameter <= 5 {
                     nozzleDiameters[section] = diameter
                 }
             }
-            bedMaximum = positive("heater_bed", "max_temp")
+            if let limit = Self.doubleValue((settings["heater_bed"] as? [String: Any])?["max_temp"]), limit >= 0 {
+                bedMaximum = limit
+            }
             if var light = lamp, let section = settings[light.object] as? [String: Any] {
                 light.pinScale = positive(light.object, "scale") ?? 1
                 let orders = (section["color_order"] as? [String]) ?? [section["color_order"] as? String ?? ""]
@@ -302,8 +304,10 @@ struct MoonrakerObjects: Sendable {
         let sortedTools = resolvedTools.values.sorted { $0.id < $1.id }
         if !sortedTools.isEmpty {
             let effectiveActiveID = activeToolID ?? sortedTools.first?.id
+            snapshot.nozzleMaximums = [:]
             var builtTools: [PrinterTool] = []
             for entry in sortedTools {
+                snapshot.nozzleMaximums[entry.id] = nozzleMaximum(forTool: entry.id)
                 let heaterStatus = status[entry.heater] as? [String: Any]
                 let temp = PrinterSnapshot.Temperature(
                     current: Self.doubleValue(heaterStatus?["temperature"]),

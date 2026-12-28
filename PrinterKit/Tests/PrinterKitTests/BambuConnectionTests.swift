@@ -223,6 +223,7 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
         try await session.report(#"{"print":{"command":"push_status","msg":1,"spd_lvl":4,"device":{"airduct":{"parts":[{"id":34,"state":80}]}}}}"#)
         let delta = await stream.next()
         XCTAssertEqual(delta?.fans.map(\.percent), [50, 80, 0])
+        XCTAssertEqual(delta?.fanMaximums[2], 80)
         XCTAssertEqual(delta?.speedPercent, 166)
         XCTAssertEqual(delta?.controls, live?.controls)
         try await checkBlocked([.fan(90, id: 2)], on: printer, session: session)
@@ -257,6 +258,26 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
         try await session.report(#"{"print":{"command":"push_status","fan_gear":16744499,"cooling_fan_speed":0}}"#)
         let packed = await stream.next()
         XCTAssertEqual(packed?.fans.map(\.percent), [20, 50, 100])
+        await printer.disconnect()
+    }
+
+    func testLowReportedLimitsArePreservedForTheDeckAndCommands() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session]])
+        try await printer.connect()
+        var stream = await printer.states().makeAsyncIterator()
+        _ = await stream.next()
+        try await session.report("""
+        {"print":{"command":"push_status","msg":0,"nozzle_temper":25,"nozzle_temp_range":[0,80],
+        "bed_temper":22,"bed_temp_range":[0,40],"support_chamber_temp_edit":true,"chamber_temper":20,
+        "support_chamber_temp_edit_range":[0,25],"device":{"airduct":{"parts":[{"id":17,"state":10,"range":1966080}]}}}}
+        """)
+        let live = await stream.next()
+        XCTAssertEqual(live?.nozzleLimit(forTool: 0), 80)
+        XCTAssertEqual(live?.bedMaximum, 40)
+        XCTAssertEqual(live?.chamberMaximum, 25)
+        XCTAssertEqual(live?.fanMaximums[1], 30)
+        try await checkBlocked([.nozzle(81), .bed(41), .chamber(26), .fan(40, id: 1)], on: printer, session: session)
         await printer.disconnect()
     }
 
@@ -688,15 +709,47 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    private func answerStartProbe(_ session: MemoryByteTransport, state: String = "IDLE", blockStart: Bool = false) async throws {
+        try await waitUntil { try await session.capturedCommands().filter { $0 == "pushall" }.count == 2 }
+        if blockStart { await session.suspendNextWrite() }
+        try await session.report(#"{"print":{"command":"push_status","msg":0,"gcode_state":"\#(state)"}}"#)
+    }
+
+    func testStartRequiresFreshJobStateNotCachedIdleOrTemperatureDelta() async throws {
+        let session = try mqtt()
+        let printer = makePrinter([8883: [session], 990: [ftpControl(complete: true)], 50010: [MemoryByteTransport()]])
+        try await withFixture { file in
+            try await printer.connect()
+            var states = await printer.states().makeAsyncIterator()
+            _ = await states.next()
+            try await session.report(#"{"print":{"command":"push_status","msg":0,"gcode_state":"IDLE"}}"#)
+            _ = await states.next()
+            let upload = try await printer.upload(file: file) { _ in }
+            let start = Task { try await printer.start(.init(upload: upload)) }
+            defer { start.cancel() }
+            try await waitUntil { try await session.capturedCommands().count == 2 }
+            try await session.report(#"{"print":{"command":"push_status","msg":1,"nozzle_temper":32}}"#)
+            _ = await states.next()
+            try await answerStartProbe(session, state: "RUNNING")
+            do {
+                try await start.value
+                XCTFail("Started over a busy printer")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, .printerBusy) }
+            let commands = try await session.capturedCommands()
+            XCTAssertEqual(commands, ["pushall", "pushall"])
+            await printer.disconnect()
+        }
+    }
+
     func testCancellingStartInterruptsBlockedMQTTWrite() async throws {
         let session = try mqtt()
         let printer = makePrinter([8883: [session], 990: [ftpControl(complete: true)], 50010: [MemoryByteTransport()]])
         try await withFixture { file in
             try await printer.connect()
             let upload = try await printer.upload(file: file, progress: { _ in })
-            await session.suspendNextWrite()
             let start = Task { try await printer.start(.init(upload: upload)) }
             defer { start.cancel() }
+            try await answerStartProbe(session, blockStart: true)
             try await waitUntil { await session.isWriting() }
             start.cancel()
             do {
@@ -774,8 +827,9 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
             let upload = try await printer.upload(file: file, progress: { _ in })
             let start = Task { try await printer.start(.init(upload: upload)) }
             defer { start.cancel() }
+            try await answerStartProbe(session)
             try await waitUntil { try await session.capturedCommands().contains("project_file") }
-            let reply = Data(#"{"print":{"command":"project_file","sequence_id":"2","result":"SUCCESS"}}"#.utf8)
+            let reply = Data(#"{"print":{"command":"project_file","sequence_id":"3","result":"SUCCESS"}}"#.utf8)
             try await session.feed(MQTTCodec.encode(.publish(topic: "device/TEST01/report", payload: reply)))
             try await start.value
             await assertExpired(upload, on: printer)
@@ -964,6 +1018,7 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
 
             let start = Task { try await printer.start(.init(upload: upload)) }
             defer { start.cancel() }
+            try await answerStartProbe(first)
             try await waitUntil { try await first.capturedCommands().contains("project_file") }
             await first.close()
             do {
@@ -1024,8 +1079,9 @@ final class BambuConnectionTests: XCTestCase, @unchecked Sendable {
             let upload = try await printer.upload(file: file, progress: { _ in })
             let start = Task { try await printer.start(.init(upload: upload)) }
             defer { start.cancel() }
+            try await answerStartProbe(session)
             try await waitUntil { try await session.capturedCommands().contains("project_file") }
-            let response = Data(#"{"print":{"command":"project_file","sequence_id":"2","result":"FAIL","reason":"Authorization required"}}"#.utf8)
+            let response = Data(#"{"print":{"command":"project_file","sequence_id":"3","result":"FAIL","reason":"Authorization required"}}"#.utf8)
             try await session.feed(MQTTCodec.encode(.publish(topic: "device/TEST01/report", payload: response)))
             do {
                 try await start.value

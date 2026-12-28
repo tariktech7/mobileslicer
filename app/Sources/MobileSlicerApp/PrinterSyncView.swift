@@ -205,6 +205,7 @@ struct PrinterSyncView: View {
                     PrinterDeckDialSheet(metric: metric, liveCurrent: metric.current, colors: colors) { setting in
                         applySetting(setting)
                     }
+                    .id(metric.maximum)
                 } else {
                     unavailableSheet(tr("Regler"), text: tr("Dieser Wert ist gerade nicht verfügbar."))
                 }
@@ -339,19 +340,23 @@ struct PrinterSyncView: View {
     }
 
     private func dock(_ printer: SyncPrinter, status: BambuState.PrintStatus?, pendingLight: Bool?) -> some View {
-        VStack(spacing: 8) {
+        let live = store.live
+        return VStack(spacing: 8) {
             PrinterDeckDock(
                 printer: printer,
-                live: store.live,
+                live: live,
                 status: status,
                 pendingLight: pendingLight,
                 colors: colors,
                 toggleLight: { on in applySetting(.light(on)) },
-                pauseOrResume: { action in control(action) },
-                stop: { control(.stop) },
+                pauseOrResume: { action in control(action, printerID: printer.id, jobID: live?.jobID) },
+                stop: { control(.stop, printerID: printer.id, jobID: live?.jobID) },
                 makerApp: makerApp,
                 openMakerApp: openMakerApp
             )
+            // Cancel a hold gesture or VoiceOver confirmation when the displayed job changes.
+            .id(live?.jobID)
+            .id(printer.id)
             if makerAppFailed, let makerApp {
                 Text(tr("\(makerApp.name) ließ sich von hier nicht öffnen. Öffne die App bitte vom Home-Bildschirm."))
                     .font(.footnote)
@@ -416,10 +421,10 @@ struct PrinterSyncView: View {
         }
     }
 
-    private func control(_ action: PrinterSyncStore.Control) {
+    private func control(_ action: PrinterSyncStore.Control, printerID: UUID, jobID: Int?) {
         controlProblem = nil
         Task {
-            do { try await store.control(action) }
+            do { try await store.control(action, printerID: printerID, jobID: jobID) }
             catch { controlProblem = error.localizedDescription }
         }
     }

@@ -79,7 +79,7 @@ extension Workspace {
 
 @MainActor
 struct PrinterSendSheet: View {
-    private enum Phase: Equatable { case ready, sending(Double), done(String), starting, started(creality: Bool), failed(String) }
+    private enum Phase: Equatable { case ready, sending(Double), done(String), starting, started(creality: Bool), unconfirmed, failed(String) }
 
     let model: Workspace
     @State private var name: String
@@ -112,6 +112,10 @@ struct PrinterSendSheet: View {
                     case .sending(let fraction): progress(fraction)
                     case .done(let file): if model.printsDirectly { uploaded(file) } else { finished(file) }
                     case .starting: ProgressView(tr("Druck wird gestartet …"))
+                    case .unconfirmed:
+                        Label(tr("Druckstart unbestätigt"), systemImage: "exclamationmark.triangle")
+                            .font(.title3.weight(.semibold))
+                        Text(tr("Prüfe am Drucker, ob der Druck gestartet ist."))
                     case .started(let creality):
                         Label(creality ? tr("Startbefehl gesendet") : tr("Druck gestartet"),
                               systemImage: creality ? "paperplane.fill" : "checkmark.circle.fill")
@@ -174,7 +178,11 @@ struct PrinterSendSheet: View {
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(colors.surface, in: RoundedRectangle(cornerRadius: 14))
-        if model.printsDirectly && !model.canStartPrint {
+        if statusUnknown {
+            Label(tr("Der Drucker meldet nicht, ob er gerade druckt. Sieh vor dem Start nach, ob er frei ist."),
+                  systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+        } else if model.printsDirectly && !model.canStartPrint {
             Label(tr("Die Datei wird nur hochgeladen. Den Druck startest du direkt am Drucker."),
                   systemImage: "info.circle").font(.subheadline)
         } else if printerBusy {
@@ -191,9 +199,16 @@ struct PrinterSendSheet: View {
         }
     }
 
+    private var statusUnknown: Bool {
+        model.canStartPrint && model.printerSync.selected?.host?.reportsStatus == false
+    }
+
     private var printerBusy: Bool {
-        guard model.printerSync.link == .online, let status = model.printerSync.reading?.status else { return false }
-        return [tr("Bereitet vor"), tr("Slicet"), tr("Druckt"), tr("Pausiert")].contains(status)
+        guard model.printerSync.link == .online else { return false }
+        switch model.printerSync.live?.status {
+        case .preparing, .slicing, .running, .paused: return true
+        default: return false
+        }
     }
 
     private func progress(_ fraction: Double) -> some View {
@@ -261,7 +276,7 @@ struct PrinterSendSheet: View {
             } else {
                 mainButton(tr("Fertig"), "checkmark") { dismiss() }
             }
-        case .started: mainButton(tr("Zum Drucker"), "printer") { model.area = .printer; dismiss() }
+        case .started, .unconfirmed: mainButton(tr("Zum Drucker"), "printer") { model.area = .printer; dismiss() }
         case .sending:
             Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }.font(.headline).frame(maxWidth: .infinity, minHeight: 50)
         case .starting: EmptyView()
@@ -278,7 +293,7 @@ struct PrinterSendSheet: View {
                 Button(tr("Abbrechen"), role: .cancel) { task?.cancel() }
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
             case .done: mainButton(tr("\(MakerApp.bambu.name) öffnen"), "arrow.up.forward.app", action: openHandy)
-            case .starting, .started: EmptyView()
+            case .starting, .started, .unconfirmed: EmptyView()
             }
             }
         }
@@ -305,6 +320,8 @@ struct PrinterSendSheet: View {
             let creality = model.printerSync.selected?.host == .creality
             try await model.printerSync.startPrint()
             phase = .started(creality: creality)
+        } catch PrinterConnectionError.printStartUnconfirmed {
+            phase = .unconfirmed
         } catch { phase = .failed(error.localizedDescription) }
     }
 
@@ -323,8 +340,10 @@ struct PrinterSendSheet: View {
                 if together { phase = .started(creality: false); return }
                 try Task.checkCancellation()
                 phase = .done(file)
-                // Someone else may have started a print during the upload.
-                if thenPrint, !printerBusy { await startNow() }
+                // The connection checks the printer again after the upload, right before starting.
+                if thenPrint { await startNow() }
+            } catch PrinterConnectionError.printStartUnconfirmed {
+                phase = .unconfirmed
             } catch {
                 phase = Task.isCancelled ? .ready : .failed(error.localizedDescription)
             }

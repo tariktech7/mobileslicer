@@ -28,6 +28,7 @@ struct PendingEngineDialog: Identifiable, Sendable {
 final class EngineDialogCenter {
     /// The process profile the user has just tapped. Its question about unsaved edits then offers it unchanged first.
     nonisolated static let chosenProcess = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private nonisolated let pendingBackup = OSAllocatedUnfairLock<(url: URL, name: String)?>(initialState: nil)
     private(set) var active: PendingEngineDialog?
     /// The slicing thread can ask while a command is waiting for its own answer. Each one needs a reply or it hangs.
     private var waiting: [PendingEngineDialog] = []
@@ -56,14 +57,29 @@ final class EngineDialogCenter {
     }
 
     /// Creates the file for "save before continuing". The core writes the project into it and closes it.
-    private nonisolated static func openProjectFile() -> (descriptor: Int32, name: String)? {
+    private nonisolated static func openProjectFile() -> (descriptor: Int32, url: URL, name: String)? {
         guard let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         let format = DateFormatter()
         format.locale = AppLanguage.current.locale
         format.dateFormat = "yyyy-MM-dd HH-mm-ss"
         let name = tr("Projekt \(format.string(from: Date())).3mf")
-        let descriptor = Darwin.open(folder.appendingPathComponent(name).path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
-        return descriptor >= 0 ? (descriptor, name) : nil
+        let url = folder.appendingPathComponent(name)
+        let descriptor = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        return descriptor >= 0 ? (descriptor, url, name) : nil
+    }
+
+    /// The core has finished writing. Only now it is known whether the project really is in Files.
+    nonisolated func projectSaved(_ ok: Bool) {
+        guard let backup = pendingBackup.withLock({ state -> (url: URL, name: String)? in
+            defer { state = nil }
+            return state
+        }) else { return }
+        if ok {
+            notify(tr("Das bisherige Projekt liegt als „\(backup.name)“ in der App Dateien unter MobileSlicer."))
+        } else {
+            try? FileManager.default.removeItem(at: backup.url)
+            notify(tr("Das Projekt konnte nicht gesichert werden. Der Vorgang wurde abgebrochen."))
+        }
     }
 
     private nonisolated func notify(_ text: String) {
@@ -215,8 +231,8 @@ final class EngineDialogCenter {
 
             case .saveProject:
                 if let file = Self.openProjectFile() {
+                    pendingBackup.withLock { $0 = (file.url, file.name) }
                     box.value = ["fd": .integer(Int(file.descriptor))]
-                    notify(tr("Das bisherige Projekt liegt als „\(file.name)“ in der App Dateien unter MobileSlicer."))
                 } else {
                     box.value = [:]
                     notify(tr("Das Projekt konnte nicht gesichert werden. Der Vorgang wurde abgebrochen."))

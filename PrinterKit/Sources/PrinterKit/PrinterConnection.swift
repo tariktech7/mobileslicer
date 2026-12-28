@@ -24,6 +24,10 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
     case uploadNotConfirmed
     case invalidResponse
     case commandRejected
+    case jobChanged
+    case stopUnconfirmed
+    case printerBusy
+    case startStatusUnavailable
     case printStartUnconfirmed
     case cameraOff
     case cameraMissing
@@ -48,6 +52,10 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .uploadNotConfirmed: "There is no confirmed upload for this file."
         case .invalidResponse: "The printer's answer is invalid."
         case .commandRejected: "The printer rejected the command."
+        case .jobChanged: "The print job has changed. Check the current job before trying again."
+        case .stopUnconfirmed: "The stop was not confirmed. Check the printer before continuing."
+        case .printerBusy: "The printer is busy. No print was started."
+        case .startStatusUnavailable: "Could not verify that the printer is ready. No print was started."
         case .printStartUnconfirmed: "The start of the print is not confirmed. Please check the printer."
         case .cameraOff: "The printer does not share its camera. Turn on “LAN Only Liveview” in the printer's settings, then try again."
         case .cameraMissing: "The printer reports no camera with a usable picture."
@@ -71,6 +79,10 @@ public enum PrinterConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .uploadNotConfirmed: "Für diese Datei liegt kein bestätigter Upload vor."
         case .invalidResponse: "Die Druckerantwort ist ungültig."
         case .commandRejected: "Der Drucker hat den Befehl abgelehnt."
+        case .jobChanged: "Der Druckauftrag hat sich geändert. Prüfe den aktuellen Auftrag und versuche es erneut."
+        case .stopUnconfirmed: "Der Abbruch ist unbestätigt. Prüfe den Drucker, bevor du fortfährst."
+        case .printerBusy: "Der Drucker ist beschäftigt. Es wurde kein Druck gestartet."
+        case .startStatusUnavailable: "Die Druckbereitschaft lässt sich nicht prüfen. Es wurde kein Druck gestartet."
         case .printStartUnconfirmed: "Der Druckstart ist unbestätigt. Bitte den Zustand am Drucker prüfen."
         case .cameraOff: "Der Drucker gibt seine Kamera nicht frei. Schalte in den Einstellungen am Drucker „LAN Only Liveview“ ein und versuche es erneut."
         case .cameraMissing: "Der Drucker meldet keine Kamera mit nutzbarem Bild."
@@ -153,6 +165,19 @@ public struct PrinterSnapshot: Equatable, Sendable {
 
     public var link: Link = .disconnected
     public var status: BambuState.PrintStatus?
+    public var jobID: Int?
+    var duetTransition = false
+
+    /// Bambu Lab and Klipper keep reporting a failed or canceled print until the next one starts.
+    static func requireReadyToStart(_ status: BambuState.PrintStatus?, afterFailure: Bool = false) throws {
+        switch status {
+        case .failed where afterFailure: return
+        case .idle, .finished: return
+        case .running, .paused, .preparing, .slicing: throw PrinterConnectionError.printerBusy
+        default: throw PrinterConnectionError.startStatusUnavailable
+        }
+    }
+
     public var progressPercent: Double?
     public var remainingSeconds: Int?
     public var nozzle = Temperature()
@@ -176,6 +201,15 @@ public struct PrinterSnapshot: Equatable, Sendable {
     public var nozzleMaximum: Double?
     public var bedMaximum: Double?
     public var chamberMaximum: Double?
+    public var fanMaximums: [Int: Int] = [:]
+    /// Moonraker reports limits per heater. The active nozzle's limit does not apply to a different tool.
+    var nozzleMaximums: [Int: Double] = [:]
+
+    public func nozzleLimit(forTool id: Int) -> Double {
+        if !nozzleMaximums.isEmpty { return nozzleMaximums[id] ?? 300 }
+        return nozzleMaximum ?? 300
+    }
+
     /// A Bambu Lab printer that only takes commands from Bambu's own apps. Developer mode at the printer lifts this.
     public var isLocked: Bool { bambu?.requiresSignedCommands == true }
     /// What this printer lets the app change right now. The app shows no control that is missing here.
@@ -220,6 +254,8 @@ public struct PrinterJob: Sendable {
 
 public typealias PrinterUploadHandler = @Sendable (PrinterUploadProgress) -> Void
 
+public enum PrinterJobControl: Sendable { case pause, resume, stop }
+
 public protocol PrinterConnection: Sendable {
     func connect() async throws
     func disconnect() async
@@ -233,6 +269,7 @@ public protocol PrinterConnection: Sendable {
     func pause() async throws
     func resume() async throws
     func stop() async throws
+    func control(_ action: PrinterJobControl, expectedJobID: Int?) async throws
 }
 
 struct PrinterStates {
@@ -269,6 +306,15 @@ func uploadName(_ file: URL) throws -> String {
 }
 
 public extension PrinterConnection {
+    func control(_ action: PrinterJobControl, expectedJobID: Int?) async throws {
+        guard expectedJobID == nil else { throw PrinterConnectionError.jobChanged }
+        switch action {
+        case .pause: try await pause()
+        case .resume: try await resume()
+        case .stop: try await stop()
+        }
+    }
+
     func upload(file: URL, start: Bool, progress: @escaping PrinterUploadHandler) async throws -> PrinterUpload {
         guard !start else { throw PrinterConnectionError.commandRejected }
         return try await upload(file: file, progress: progress)

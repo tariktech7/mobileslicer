@@ -158,6 +158,8 @@ final class Workspace {
         switch event {
         case .callAfter:
             if let engine { Task { try? await engine.drainCallbacks() } }
+        case .projectSaved(let ok):
+            dialogs.projectSaved(ok)
         case .project(let updated):
             // Opening can emit intermediate states before the core reports an error or cancellation.
             guard !loading else { return }
@@ -534,8 +536,8 @@ private struct WorkspaceView: View {
         .onChange(of: model.settings.contentRevision) { _, _ in Task { await model.settingsChanged() } }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { model.printerSync.setActive(true) }
-            // Still allowed to draw the picture here, no longer in the background.
-            if phase == .inactive, !model.slicing { Task { await model.saveNow() } }
+            // Leaving active must not draw a new preview picture.
+            if phase == .inactive, !model.slicing { Task { await model.saveNow(allowPictures: false) } }
             if phase == .background { model.printerSync.setActive(false); model.saveForBackground() }
         }
         .onChange(of: model.printerSetupKey, initial: true) { _, _ in model.matchPrinterProfile() }

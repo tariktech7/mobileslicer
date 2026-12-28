@@ -135,6 +135,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         let lightTarget: Bool?
         var outstanding: [String: ChamberLamp]
         var sent: Set<ChamberLamp> = []
+        var probeSent = false
         let continuation: CheckedContinuation<Void, any Error>
         let timeout: Task<Void, Never>
         let sender: Task<Void, Never>
@@ -317,6 +318,24 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
         if let upload {
             guard uploadTask == nil else { throw PrinterConnectionError.busy }
             guard uploads[upload.path.lowercased()]?.receipt == upload else { throw PrinterConnectionError.uploadNotConfirmed }
+            // A cached idle report may predate a long FTPS transfer. Wait for a new job state.
+            let probe = String(command.nextSequenceID)
+            let payload = try command.encode(.fullStatus)
+            do {
+                try await submit(id: probe, name: "pushall", session: session,
+                                 payloads: [(probe, payload)], timeoutSeconds: 8)
+            } catch {
+                if Task.isCancelled { throw PrinterConnectionError.cancelled }
+                throw PrinterConnectionError.startStatusUnavailable
+            }
+            guard self.session === session, statesFeed.snapshot.link == .connected else {
+                throw PrinterConnectionError.startStatusUnavailable
+            }
+            guard pending == nil, uploadTask == nil else { throw PrinterConnectionError.busy }
+            guard uploads[upload.path.lowercased()]?.receipt == upload else { throw PrinterConnectionError.uploadNotConfirmed }
+            guard bambu.requiresSignedCommands != true else { throw PrinterConnectionError.authorizationRequired }
+            try Task.checkCancellation()
+            try PrinterSnapshot.requireReadyToStart(statesFeed.snapshot.status, afterFailure: true)
         }
         let id = String(command.nextSequenceID)
         var outstanding: [String: ChamberLamp] = [:]
@@ -332,7 +351,7 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
                 payloads = [(id, try command.encode(request))]
             }
         } catch { throw PrinterConnectionError.invalidFile }
-        // Consume before the first suspension. A lost reply can still mean the job started.
+        // Consume before dispatching the start. A lost reply can still mean the job started.
         if let upload { uploads.removeValue(forKey: upload.path.lowercased()) }
         try await submit(id: id, name: name, session: session, payloads: payloads,
                          timeoutSeconds: lightTarget == nil ? 12 : 8, start: start,
@@ -372,8 +391,13 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
                     complete(id: id, error: .authorizationRequired)
                     return
                 }
+                if start {
+                    do { try PrinterSnapshot.requireReadyToStart(statesFeed.snapshot.status, afterFailure: true) }
+                    catch { complete(id: id, error: .network(error)); return }
+                }
                 if let lamp = pending?.outstanding[sequence] { pending?.sent.insert(lamp) }
-                try await session.publish(payload, serial: serial, acknowledge: true)
+                if pending?.name == "pushall" { pending?.probeSent = true }
+                try await session.publish(payload, serial: serial, acknowledge: pending?.name != "pushall")
             }
         } catch { complete(id: id, error: start ? .printStartUnconfirmed : .network(error)) }
     }
@@ -519,7 +543,8 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
                     }
                 }
             }
-            guard (try? bambu.apply(report: data)) == true || !updates.isEmpty else { return }
+            let applied = (try? bambu.apply(report: data)) == true
+            guard applied || !updates.isEmpty else { return }
             statesFeed.snapshot.bambu = bambu
             statesFeed.snapshot.status = bambu.printStatus
             statesFeed.snapshot.currentLayer = bambu.currentLayer
@@ -561,11 +586,15 @@ public actor BambuConnection: PrinterConnection, CustomStringConvertible, Custom
             statesFeed.snapshot.bed = .init(current: bambu.bed.current, target: bambu.bed.target)
             statesFeed.snapshot.chamber = .init(current: bambu.chamber.current, target: bambu.chamber.target)
             bambu.controls.fill(&statesFeed.snapshot)
+            if applied, let probe = pending, probe.name == "pushall", probe.probeSent,
+               let status = report["gcode_state"] as? String, !status.isEmpty {
+                complete(id: probe.id, error: nil)
+            }
             statesFeed.publish()
             return
         }
 
-        guard let pending,
+        guard let pending, pending.name != "pushall",
               let response = envelope[pending.name == "ledctrl" ? "system" : "print"] as? [String: Any],
               response["command"] as? String == pending.name else { return }
         let sequence = response["sequence_id"] as? String ?? (response["sequence_id"] as? Int).map(String.init)

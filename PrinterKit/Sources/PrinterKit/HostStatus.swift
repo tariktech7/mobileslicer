@@ -4,7 +4,8 @@ extension HostClient {
     private static func state(_ raw: Any?) -> BambuState.PrintStatus? {
         switch (raw as? String)?.lowercased() {
         case "idle", "ready", "stopped", "i": .idle
-        case "printing", "processing", "resuming", "p", "r": .running
+        case "printing", "processing", "resuming", "simulating", "changingtool", "p", "r", "m", "t": .running
+        // rr_status sends S for paused and A for canceling (RepRap.cpp), only M408 has other letters.
         case "paused", "pausing", "s", "d": .paused
         case "finished": .finished
         case "error", "halted", "h": .failed
@@ -34,7 +35,11 @@ extension HostClient {
         if let job = info["job"] as? HostJSON {
             snapshot.progressPercent = Self.percent(job["progress"])
             if let time = job["time_remaining"] as? Int, time >= 0 { snapshot.remainingSeconds = time }
-            if let id = job["id"] as? Int, id >= 0 { snapshot.controls.insert(.job) }
+            if let id = job["id"] as? Int, id >= 0 {
+                snapshot.jobID = id
+                snapshot.controls.insert(.job)
+            }
+            if snapshot.status == .idle || snapshot.status == .finished { snapshot.status = .running }
         }
         return snapshot
     }
@@ -60,6 +65,7 @@ extension HostClient {
         snapshot.link = .connected
         snapshot.controls = [.job]
         snapshot.status = Self.state(state["status"])
+        snapshot.duetTransition = ["pausing", "cancelling", "busy"].contains((state["status"] as? String)?.lowercased() ?? "")
         if let heat = model["heat"] as? HostJSON, let heaters = heat["heaters"] as? [Any] {
             func temperature(_ indices: Any?) -> PrinterSnapshot.Temperature {
                 guard let index = (indices as? [Int])?.first, heaters.indices.contains(index),
@@ -106,6 +112,7 @@ extension HostClient {
         snapshot.link = .connected
         snapshot.controls = [.job]
         snapshot.status = state(data["status"])
+        snapshot.duetTransition = ["D", "A", "B"].contains((data["status"] as? String)?.uppercased() ?? "")
         snapshot.progressPercent = percent(data["fractionPrinted"])
         if let temps = data["temps"] as? HostJSON {
             let bed = temps["bed"] as? HostJSON
@@ -155,12 +162,14 @@ extension HostClient {
         }
         var snapshot = PrinterSnapshot()
         snapshot.link = .connected
-        guard Self.number(printer["online"]) != 0, printer["active"] as? Bool != false else { return snapshot }
+        guard let online = Self.number(printer["online"]), online > 0, printer["active"] as? Bool != false else { return snapshot }
         let status = try await repetier("stateList", parameters: ["includeHistory": false])
         guard let state = status[slug] as? HostJSON else { throw PrinterConnectionError.invalidResponse }
         snapshot.controls = [.job]
         if printer["paused"] as? Bool == true || state["paused"] as? Bool == true {
             snapshot.status = .paused
+        } else if let current = state["job"] as? String, !current.isEmpty, current != "none" {
+            snapshot.status = .running
         } else if let job = printer["job"] as? String, !job.isEmpty {
             snapshot.status = job == "none" ? .idle : .running
         }

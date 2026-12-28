@@ -4,15 +4,82 @@ import FoundationNetworking
 #endif
 
 extension HostClient {
-    func perform(_ command: HostCommand) async throws {
+    func checkStartStatus() async throws {
+        // These hosts never tell what they do. The app says so and the user looks at the printer before confirming.
+        guard kind.reportsStatus else { return }
+        let fresh: PrinterSnapshot
+        do { fresh = try await status() }
+        catch { throw PrinterConnectionError.startStatusUnavailable }
+        try PrinterSnapshot.requireReadyToStart(fresh.status)
         try Task.checkCancellation()
+    }
+
+    private func duetCode(_ code: String) async throws {
+        if dsf {
+            var req = try request("machine/code", "POST")
+            req.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data(code.utf8)
+            try await send(req, expected: 200)
+        } else {
+            let result = try Self.object(await send(request("rr_gcode", query: ["gcode": code])))
+            guard let space = result["buff"] as? Int, space > 0 else {
+                throw PrinterConnectionError.commandRejected
+            }
+        }
+    }
+
+    private func stopDuet() async throws {
+        do {
+            let current = try await duetSnapshot()
+            switch current.status {
+            case .running: try await duetCode("M25")
+            case .paused: break
+            default: throw PrinterConnectionError.stopUnconfirmed
+            }
+            // "pausing" (legacy D) still runs the pause macro. M0 there can be ignored.
+            if current.status != .paused || current.duetTransition {
+                try await waitForDuet(.paused)
+            }
+            try await duetCode("M0")
+            // A buffer acknowledgement does not prove that the print stopped.
+            try await waitForDuet(.idle)
+        } catch {
+            throw PrinterConnectionError.stopUnconfirmed
+        }
+    }
+
+    private func waitForDuet(_ target: BambuState.PrintStatus) async throws {
+        // Include the in-flight status request in the deadline.
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            defer { tasks.cancelAll() }
+            tasks.addTask {
+                try await Task.sleep(for: .seconds(15))
+                throw PrinterConnectionError.stopUnconfirmed
+            }
+            tasks.addTask {
+                while true {
+                    let current = try await duetSnapshot()
+                    if current.status == target && !current.duetTransition { return }
+                    guard current.duetTransition || current.status == .paused ||
+                        (target == .paused && current.status == .running) else {
+                        throw PrinterConnectionError.stopUnconfirmed
+                    }
+                    try await Task.sleep(for: .milliseconds(300))
+                }
+            }
+            _ = try await tasks.next()
+        }
+    }
+
+    func perform(_ command: HostCommand, expectedJobID: Int? = nil) async throws {
+        try Task.checkCancellation()
+        if case .start = command { try await checkStartStatus() }
         switch (kind, command) {
         case (.prusaLink, .start(let upload)):
             try await send(request("api/v1/files/" + upload.path, "POST"), expected: 204)
         case (.prusaLink, _):
-            let data = try Self.object(await send(request("api/v1/status")))
-            guard let job = data["job"] as? HostJSON, let id = job["id"] as? Int, id >= 0 else {
-                throw PrinterConnectionError.commandRejected
+            guard let id = expectedJobID, try await prusaSnapshot().jobID == id else {
+                throw PrinterConnectionError.jobChanged
             }
             let route = "api/v1/job/\(id)"
             switch command {
@@ -27,19 +94,9 @@ extension HostClient {
             case .start(let upload): code = "M32 \"0:/gcodes/\(upload.path)\""
             case .pause: code = "M25"
             case .resume: code = "M24"
-            case .stop: code = "M0"
+            case .stop: return try await stopDuet()
             }
-            if dsf {
-                var req = try request("machine/code", "POST")
-                req.setValue("text/plain", forHTTPHeaderField: "Content-Type")
-                req.httpBody = Data(code.utf8)
-                try await send(req, expected: 200)
-            } else {
-                let result = try Self.object(await send(request("rr_gcode", query: ["gcode": code])))
-                guard let space = result["buff"] as? Int, space > 0 else {
-                    throw PrinterConnectionError.commandRejected
-                }
-            }
+            try await duetCode(code)
         case (.repetier, .pause): try await repetier("send", parameters: ["cmd": "@pause"])
         case (.repetier, .resume): try await repetier("continueJob")
         case (.repetier, .stop): try await repetier("stopJob")

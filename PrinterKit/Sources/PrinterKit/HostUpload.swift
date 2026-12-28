@@ -44,6 +44,7 @@ extension HostClient {
         defer { try? FileManager.default.removeItem(at: part.url) }
         request.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
         let body = HostBody(file: part.url, size: part.fileBytes, header: part.headerBytes, progress: progress)
+        if starting { try await checkStartStatus() }
         return try await send(request, body: body, starting: starting)
     }
 
@@ -102,7 +103,10 @@ extension HostClient {
             try await console([.command("~M28 \(size) 0:/user/" + name), .file(file, size, progress)])
             try await Task.sleep(for: .seconds(3))
             try await console([.command("~M29")])
-            if start { try await console([.command("~M23 0:/user/" + name)]) }
+            if start {
+                try await checkStartStatus()
+                try await console([.command("~M23 0:/user/" + name)])
+            }
         case .flashforge:
             var req = try request("uploadGcode", "POST", port: flashPort)
             let headers = ["serialNumber": user, "checkCode": key, "fileSize": String(size),

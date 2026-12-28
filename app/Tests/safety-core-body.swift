@@ -115,6 +115,14 @@
             step("       verschoben um \(moved)")
             return abs(moved.x + 30) < 2 && abs(moved.y + 25) < 2
         }
+        await attempt("Rückgängig stellt den Spülturm zurück") {
+            let moved = try await tower(1)
+            _ = try await engine.undo()
+            try await sliceOnly(1)
+            let back = try await tower(1) - moved
+            step("       zurück um \(back)")
+            return abs(back.x - 30) < 2 && abs(back.y - 25) < 2
+        }
 
         await attempt("Geändertes Profil macht alle Platten veraltet, neu geslict gilt nur eine") {
             try await sliceOnly(0)

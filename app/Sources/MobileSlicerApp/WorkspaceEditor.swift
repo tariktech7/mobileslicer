@@ -70,6 +70,9 @@ extension Workspace {
         engine != nil && project != nil && !editor.busy && !slicing && !loading && !writingPrinterSettings && !checkingPrinter
     }
 
+    /// The object is selected with all its instances, not one of them.
+    var editsWholeObject: Bool { project?.selection.first.map { $0.inst < 0 && $0.vol < 0 } ?? false }
+
     var editTarget: Selection? {
         guard let project, project.selection.count == 1, let selected = project.selection.first,
               project.objects.indices.contains(selected.obj) else { return nil }
@@ -294,8 +297,9 @@ extension Workspace {
                     fields[index] = String(draft.initial[index])
                 }
             }
+            let whole = editsWholeObject
             let values = try draft.tool.values(fields, initial: draft.initial, axis: draft.editedAxis, locked: draft.locked)
-            if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values) }) {
+            if await editProject({ try await $0.applyTransform(draft.target, tool: draft.tool, values: values, whole: whole) }) {
                 editor.transform = nil
                 await closeEditorGizmo()
             }

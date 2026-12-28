@@ -28,6 +28,7 @@ private struct Reply: Sendable {
 
 private actor ScriptedHost: HostTransport {
     var replies: [Reply]
+    private(set) var waitingForReply = false
     init(_ replies: [Reply]) { self.replies = replies }
 
     func finished() { XCTAssertTrue(replies.isEmpty, "Missing request for \(replies.first?.route ?? "")") }
@@ -59,6 +60,10 @@ private actor ScriptedHost: HostTransport {
             XCTAssertNil(request.value(forHTTPHeaderField: "Print-After-Upload"))
         }
         if step.status == -1 { throw URLError(.timedOut) }
+        if step.status == -2 {
+            waitingForReply = true
+            try await Task.sleep(for: .seconds(5))
+        }
         return (Data(step.response.utf8), step.status)
     }
 
@@ -92,6 +97,8 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
                                 headers: ["X-Api-Key": "invented-key"])
     private let status = Reply("GET /api/v1/status",
                                #"{"printer":{"state":"PRINTING","temp_nozzle":202,"target_bed":60},"job":{"id":12,"progress":37,"time_remaining":150}}"#)
+    private let idle = Reply("GET /api/v1/status", #"{"printer":{"state":"IDLE"}}"#)
+    private let free = Reply("GET /printer/list", #"{"data":[{"slug":"bench","job":"none","online":1}]}"#)
     private let storage = Reply("GET /api/v1/storage", #"{"storage_list":[{"path":"/sd","ro":true},{"path":"/usb","free_space":"1024"}]}"#)
     private let info = Reply("GET /printer/info", #"{"software":"Repetier-Server"}"#, headers: ["X-Api-Key": "invented-key"])
     private let printers = Reply("GET /printer/list", #"{"data":[{"slug":"bench","job":"sample","online":1,"done":35}]}"#)
@@ -178,6 +185,7 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
             version, status, storage,
             Reply("PUT /api/v1/files/usb/part.gcode", "", 201, contains: ["G1 X1"],
                   headers: ["Content-Type": "text/x.gcode", "Overwrite": "?1"]),
+            idle,
             Reply("POST /api/v1/files/usb/part.gcode", "", 204),
             status, Reply("PUT /api/v1/job/12/pause"), status, Reply("PUT /api/v1/job/12/resume"),
             status, Reply("DELETE /api/v1/job/12"),
@@ -194,9 +202,10 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
         let upload = try await p.upload(file: file) { _ in }
         try await p.start(.init(upload: upload))
         await fails(.uploadNotConfirmed) { try await p.start(.init(upload: upload)) }
-        try await p.pause()
-        try await p.resume()
-        try await p.stop()
+        XCTAssertEqual(s.jobID, 12)
+        try await p.control(.pause, expectedJobID: s.jobID)
+        try await p.control(.resume, expectedJobID: s.jobID)
+        try await p.control(.stop, expectedJobID: s.jobID)
         await fails(.storageUnavailable) { _ = try await p.upload(file: file) { _ in } }
         await wire.finished()
     }
@@ -213,10 +222,17 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
                 Reply("GET /rr_model", "{\"result\":" + data + "}", headers: ["X-Session-Key": "10"]),
                 Reply("POST /rr_upload", #"{"err":0}"#, query: ["name": "0:/gcodes/part.gcode"])
             ]
-            for code in ["M32 \"0:/gcodes/part.gcode\"", "M25", "M24", "M0"] {
-                script.append(dsf ? Reply("POST /machine/code", "", contains: [code]) :
-                    Reply("GET /rr_gcode", #"{"buff":256}"#, query: ["gcode": code]))
+            func report(_ state: String) -> Reply {
+                let body = #"{"state":{"status":"\#(state)"}}"#
+                return dsf ? Reply("GET /machine/status", body) : Reply("GET /rr_model", #"{"result":\#(body)}"#)
             }
+            func code(_ command: String) -> Reply {
+                dsf ? Reply("POST /machine/code", "", contains: [command]) :
+                    Reply("GET /rr_gcode", #"{"buff":256}"#, query: ["gcode": command])
+            }
+            script += [report("idle"), code("M32 \"0:/gcodes/part.gcode\""), code("M25"), code("M24"),
+                       report("processing"), code("M25"), report("pausing"), report("paused"), code("M0"),
+                       report("paused"), report("idle")]
             script.append(Reply(dsf ? "GET /machine/disconnect" : "GET /rr_disconnect"))
             let (p, wire) = try setup(.duet, script)
             try await p.connect()
@@ -236,10 +252,155 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
         await fails(.invalidAccessCode) { try await denied.connect() }
     }
 
+    func testPrusaControlsRejectJobChangesBeforeSending() async throws {
+        let displayed = Reply("GET /api/v1/status", #"{"printer":{"state":"PRINTING"},"job":{"id":11}}"#)
+        for action in [PrinterJobControl.stop, .pause, .resume] {
+            let (printer, wire) = try setup(.prusaLink, [version, displayed, status, idle])
+            try await printer.connect()
+            let shown = try await snapshot(printer)
+            XCTAssertEqual(shown.jobID, 11)
+            for _ in 0..<2 {
+                await fails(.jobChanged) { try await printer.control(action, expectedJobID: shown.jobID) }
+            }
+            await wire.finished()
+        }
+        let (printer, wire) = try setup(.prusaLink, [version, displayed, displayed, Reply("DELETE /api/v1/job/11")])
+        try await printer.connect()
+        await fails(.jobChanged) { try await printer.control(.stop, expectedJobID: 10) }
+        try await printer.control(.stop, expectedJobID: 11)
+        await wire.finished()
+    }
+
+    func testLegacyDuetPausesBeforeItStops() async throws {
+        let connect = Reply("GET /rr_connect", #"{"err":0}"#)
+        let legacy = Reply("GET /rr_model", "", 404)
+        func state(_ letter: String) -> Reply {
+            Reply("GET /rr_status", #"{"status":"\#(letter)"}"#)
+        }
+        let (printer, wire) = try setup(.duet, [
+            connect, legacy, state("P"), legacy, state("D"), legacy, state("S"),
+            Reply("GET /rr_gcode", #"{"buff":256}"#, query: ["gcode": "M0"]),
+            legacy, state("A"), legacy, state("I"), legacy, state("H")
+        ])
+        try await printer.connect()
+        try await printer.stop()
+        await fails(.stopUnconfirmed) { try await printer.stop() }
+        await wire.finished()
+    }
+
+    func testDuetRequiresPauseAndStopConfirmation() async throws {
+        let connect = Reply("GET /rr_connect", #"{"err":0}"#)
+        let printing = Reply("GET /rr_model", #"{"result":{"state":{"status":"processing"}}}"#)
+        let paused = Reply("GET /rr_model", #"{"result":{"state":{"status":"paused"}}}"#)
+        let pause = Reply("GET /rr_gcode", #"{"buff":256}"#, query: ["gcode": "M25"])
+        let stop = Reply("GET /rr_gcode", #"{"buff":256}"#, query: ["gcode": "M0"])
+        let timeout = Reply("GET /rr_model", "", -1)
+        for script in [[connect, printing, printing, pause, timeout],
+                       [connect, paused, paused, stop, printing],
+                       [connect, paused, paused, stop, timeout]] {
+            let (printer, wire) = try setup(.duet, script)
+            try await printer.connect()
+            await fails(.stopUnconfirmed) { try await printer.stop() }
+            await wire.finished()
+        }
+    }
+
+    func testPrusaChecksStatusAfterUploadEvenIfInitiallyIdle() async throws {
+        let put = Reply("PUT /api/v1/files/usb/part.gcode", "", 201)
+        let unknown = Reply("GET /api/v1/status", #"{"printer":{"state":"UNKNOWN"}}"#)
+        let lost = Reply("GET /api/v1/status", "", -1)
+        let cases: [(Reply, PrinterConnectionError)] = [
+            (status, .printerBusy), (unknown, .startStatusUnavailable), (lost, .startStatusUnavailable)
+        ]
+        for (response, expected) in cases {
+            let (printer, wire) = try setup(.prusaLink, [version, idle, storage, put, response])
+            try await printer.connect()
+            let receipt = try await printer.upload(file: fixture()) { _ in }
+            await fails(expected) {
+                try await printer.start(.init(upload: receipt))
+            }
+            await wire.finished()
+        }
+    }
+
+    func testDuetRefusesBusyPrinterAfterUpload() async throws {
+        let (printer, wire) = try setup(.duet, [
+            Reply("GET /rr_connect", #"{"err":0}"#),
+            Reply("GET /rr_model", #"{"result":{"state":{"status":"idle"}}}"#),
+            Reply("POST /rr_upload", #"{"err":0}"#),
+            Reply("GET /rr_model", #"{"result":{"state":{"status":"processing"}}}"#)
+        ])
+        try await printer.connect()
+        let receipt = try await printer.upload(file: fixture()) { _ in }
+        await fails(.printerBusy) { try await printer.start(.init(upload: receipt)) }
+        await wire.finished()
+    }
+
+    func testOnlyExplicitlyReadyStatesPermitStarting() throws {
+        for busy in [BambuState.PrintStatus.preparing, .slicing, .running, .paused] {
+            XCTAssertThrowsError(try PrinterSnapshot.requireReadyToStart(busy)) {
+                XCTAssertEqual($0 as? PrinterConnectionError, .printerBusy)
+            }
+        }
+        let unclear: [BambuState.PrintStatus?] = [nil, .failed, .unknown("Test")]
+        for state in unclear {
+            XCTAssertThrowsError(try PrinterSnapshot.requireReadyToStart(state)) {
+                XCTAssertEqual($0 as? PrinterConnectionError, .startStatusUnavailable)
+            }
+        }
+        XCTAssertNoThrow(try PrinterSnapshot.requireReadyToStart(.idle))
+        XCTAssertNoThrow(try PrinterSnapshot.requireReadyToStart(.failed, afterFailure: true))
+        XCTAssertThrowsError(try PrinterSnapshot.requireReadyToStart(.running, afterFailure: true))
+        XCTAssertNoThrow(try PrinterSnapshot.requireReadyToStart(.finished))
+    }
+
+    func testRepetierRechecksJobBeforeAutostart() async throws {
+        let offline = Reply("GET /printer/list", #"{"data":[{"slug":"bench","job":"none","online":0}]}"#)
+        let newer = Reply("GET /printer/api/bench", #"{"bench":{"job":"other"}}"#)
+        let cases: [([Reply], PrinterConnectionError)] = [
+            ([printers, state], .printerBusy), ([free, newer], .printerBusy), ([offline], .startStatusUnavailable)
+        ]
+        for (replies, expected) in cases {
+            let (printer, wire) = try setup(.repetier, [info, free, state] + replies)
+            try await printer.connect()
+            let file = try fixture()
+            await fails(expected) {
+                _ = try await printer.upload(file: file, start: true) { _ in }
+            }
+            await wire.finished()
+        }
+    }
+
+    func testCancellationAfterAutostartDispatchIsNotAnUploadCancellation() async throws {
+        for start in [true, false] {
+            let accepted = start ? Reply("POST /printer/job/bench", "", -2, contains: ["autostart"]) :
+                Reply("POST /printer/model/bench", "", -2, excludes: ["autostart"])
+            var script = [info, free, state]
+            if start { script += [free, state] }
+            let (printer, wire) = try setup(.repetier, script + [accepted])
+            try await printer.connect()
+            let file = try fixture()
+            let task = Task { try await printer.upload(file: file, start: start) { _ in } }
+            defer { task.cancel() }
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                let received = await wire.waitingForReply
+                if received { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let sent = await wire.waitingForReply
+            XCTAssertTrue(sent)
+            task.cancel()
+            await fails(start ? .printStartUnconfirmed : .cancelled) { _ = try await task.value }
+            await wire.finished()
+        }
+    }
+
     func testRepetierNoImplicitQueueAndControls() async throws {
         let (p, wire) = try setup(.repetier, [
             info, printers, state,
             Reply("POST /printer/model/bench", contains: ["name=\"filename\"", "upload"], excludes: ["autostart"]),
+            free, state,
             Reply("POST /printer/job/bench", contains: ["autostart", "true", "part.gcode"]),
             Reply("GET /printer/api/bench", query: ["a": "send", "data": #"{"cmd":"@pause"}"#]),
             Reply("GET /printer/api/bench", query: ["a": "continueJob"]),
@@ -404,7 +565,7 @@ final class PrinterHostsTests: XCTestCase, @unchecked Sendable {
         let current = Reply("GET /api/version", #"{"api":"2","text":"PrusaLink"}"#)
         let post = Reply("POST /api/files/usb", contains: ["false", "part.gcode"])
         let (p, wire) = try setup(.prusaLink, [
-            current, status, storage, post, Reply("POST /api/v1/files/usb/part.gcode", "", -1),
+            current, status, storage, post, idle, Reply("POST /api/v1/files/usb/part.gcode", "", -1),
             storage, post, current, status
         ], user: "invented-user")
         try await p.connect()

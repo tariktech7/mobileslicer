@@ -176,11 +176,23 @@ actor HostConnection: PrinterConnection, RedactedPrinterClient {
     func cancelUpload() { uploadTask?.cancel() }
 
     func start(_ job: PrinterJob) async throws { try await run(.start(job.upload)) }
-    func pause() async throws { try await run(.pause) }
-    func resume() async throws { try await run(.resume) }
-    func stop() async throws { try await run(.stop) }
+    func pause() async throws { try await control(.pause, expectedJobID: feed.snapshot.jobID) }
+    func resume() async throws { try await control(.resume, expectedJobID: feed.snapshot.jobID) }
+    func stop() async throws { try await control(.stop, expectedJobID: feed.snapshot.jobID) }
 
-    private func run(_ command: HostCommand) async throws {
+    func control(_ action: PrinterJobControl, expectedJobID: Int?) async throws {
+        guard expectedJobID == feed.snapshot.jobID, initial.kind != .prusaLink || expectedJobID != nil else {
+            throw PrinterConnectionError.jobChanged
+        }
+        let command: HostCommand = switch action {
+        case .pause: .pause
+        case .resume: .resume
+        case .stop: .stop
+        }
+        try await run(command, expectedJobID: expectedJobID)
+    }
+
+    private func run(_ command: HostCommand, expectedJobID: Int? = nil) async throws {
         let session = try ready()
         if case .start(let upload) = command {
             guard session.kind.canStart(model: session.model),
@@ -194,7 +206,7 @@ actor HostConnection: PrinterConnection, RedactedPrinterClient {
         }
         let id = epoch
         revision = UUID()
-        let task = Task { try await session.perform(command) }
+        let task = Task { try await session.perform(command, expectedJobID: expectedJobID) }
         action = task
         defer { if id == epoch { action = nil } }
         do {

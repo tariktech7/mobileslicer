@@ -74,6 +74,8 @@ public enum EngineEvent: Sendable {
     case sliceError(plate: Int, text: String)
     case sliceCanceled(plate: Int)
     case sliceFinished(canceled: Bool)
+    /// The core has written the file it asked for with `saveProject`, or could not.
+    case projectSaved(Bool)
     case callAfter
     case other(kind: String, data: Data)
 
@@ -90,6 +92,9 @@ public enum EngineEvent: Sendable {
         let decoder = engineDecoder()
         switch kind {
         case "call_after": self = .callAfter
+        case "project_saved":
+            struct Saved: Decodable { let ok: Bool }
+            self = .projectSaved(try decoder.decode(Saved.self, from: data).ok)
         case "project": self = .project(try decoder.decode(Project.self, from: data))
         case "presets": self = .presets(try decoder.decode(Presets.self, from: data))
         case "progress":

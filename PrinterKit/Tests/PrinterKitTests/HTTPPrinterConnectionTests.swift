@@ -54,6 +54,9 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
                 default:
                     (status, body) = (200, #"{"result":{"objects":["print_stats","virtual_sdcard","extruder","heater_bed","heater_fan hotend","temperature_sensor ambient","led case_light\nM107","output_pin lamp\"","neopixel led EXTRA=1","dotstar unrelated"]}}"#)
                 }
+            case ("GET", "/prefix/printer/objects/query") where url.query == "print_stats=state":
+                let current = host == "192.0.2.21" ? "printing" : "standby"
+                (status, body) = (200, #"{"result":{"status":{"print_stats":{"state":"\#(current)"}}}}"#)
             case ("GET", "/prefix/printer/objects/query") where host == "controls.invalid" || host == "blocked.invalid":
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 let expected: Set<String> = ["print_stats", "virtual_sdcard", "extruder", "heater_bed", "fan",
@@ -113,7 +116,8 @@ private final class StubPrinterHTTP: URLProtocol, @unchecked Sendable {
             case ("POST", "/prefix/printer/print/cancel"):
                 (status, body) = (409, #"{"error":"No job"}"#)
             case ("GET", "/api/job"):
-                (status, body) = (200, #"{"state":"Paused","progress":{"completion":42.5,"printTimeLeft":120}}"#)
+                let current = host == "192.0.2.22" ? "Paused" : "Operational"
+                (status, body) = (200, #"{"state":"\#(current)","progress":{"completion":42.5,"printTimeLeft":120}}"#)
             case ("GET", "/api/printer") where host == "offline.invalid":
                 (status, body) = (409, "{}")
             case ("GET", "/api/printer"):
@@ -395,6 +399,22 @@ final class HTTPPrinterConnectionTests: XCTestCase, @unchecked Sendable {
         await printer.disconnect()
     }
 
+    func testFreshHTTPProbeBlocksRunningAndPausedJobs() async throws {
+        let file = try fixture()
+        defer { try? FileManager.default.removeItem(at: file) }
+        for (kind, url) in [(HTTPPrinterKind.moonraker, "http://192.0.2.21/prefix"),
+                            (.octoPrint, "http://192.0.2.22")] {
+            let printer = try makePrinter(kind, url)
+            try await printer.connect()
+            let upload = try await printer.upload(file: file) { _ in }
+            do {
+                try await printer.start(.init(upload: upload))
+                XCTFail("Started over a busy printer")
+            } catch { XCTAssertEqual(error as? PrinterConnectionError, .printerBusy) }
+            await printer.disconnect()
+        }
+    }
+
     func testReceiptsExpireAfterStartOrDisconnectOnBothHosts() async throws {
         let file = try fixture()
         defer { try? FileManager.default.removeItem(at: file) }
@@ -494,7 +514,7 @@ final class HTTPPrinterConnectionTests: XCTestCase, @unchecked Sendable {
         try await printer.connect()
         var updates = await printer.states().makeAsyncIterator()
         let status = await updates.next()
-        XCTAssertEqual(status?.status, .paused)
+        XCTAssertEqual(status?.status, .idle)
         XCTAssertEqual(status?.progressPercent, 42.5)
         XCTAssertEqual(status?.remainingSeconds, 120)
         XCTAssertEqual(status?.nozzle.target, 220)

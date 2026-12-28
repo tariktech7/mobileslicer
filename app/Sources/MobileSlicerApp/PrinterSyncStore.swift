@@ -503,15 +503,12 @@ final class PrinterSyncStore {
         try await connection.set(setting)
     }
 
-    enum Control { case pause, resume, stop }
+    typealias Control = PrinterJobControl
 
-    func control(_ action: Control) async throws {
+    func control(_ action: Control, printerID: UUID, jobID: Int?) async throws {
+        guard selectedID == printerID, live?.jobID == jobID else { throw PrinterConnectionError.jobChanged }
         guard let connection else { throw PrinterConnectionError.unreachable }
-        switch action {
-        case .pause: try await connection.pause()
-        case .resume: try await connection.resume()
-        case .stop: try await connection.stop()
-        }
+        try await connection.control(action, expectedJobID: jobID)
     }
 
     private struct SendFailure: LocalizedError { let errorDescription: String? }
