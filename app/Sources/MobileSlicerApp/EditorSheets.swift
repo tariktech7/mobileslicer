@@ -191,9 +191,21 @@ private struct EditorMoreView: View {
     let model: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var delete = false
+    private struct RangeTarget: Hashable { let obj: Int; let document: UUID }
+    private struct CopyTarget: Hashable { let selection: Selection; let plate: Int; let document: UUID }
 
     var body: some View {
         List {
+            if let project = model.project, !project.onlyGcode, model.editTarget != nil, let selected = project.selection.first {
+                Section(project.objects[selected.obj].name) {
+                    NavigationLink(value: CopyTarget(selection: selected, plate: project.currentPlate, document: model.syncDocumentID)) {
+                        CommandLabel(title: tr("Duplizieren"), icon: "plus.square.on.square")
+                    }
+                    NavigationLink(value: RangeTarget(obj: selected.obj, document: model.syncDocumentID)) {
+                        CommandLabel(title: tr("Höhenbereiche"), icon: "square.3.layers.3d")
+                    }
+                }
+            }
             Section(tr("Projekt")) {
                 Button { model.editor.panel = .add } label: { CommandLabel(title: tr("Form oder Teil hinzufügen"), icon: "plus") }
                 command(tr("Projekt sichern (3MF)"), "square.and.arrow.down") { dismiss(); await model.saveProject() }
@@ -241,7 +253,6 @@ private struct EditorMoreView: View {
                             }
                         } label: { CommandLabel(title: tr("Art des Teils ändern"), icon: "arrow.triangle.2.circlepath") }
                     }
-                    command(tr("Duplizieren"), "plus.square.on.square") { if await model.editProject({ try await $0.duplicateSelection() }) { dismiss() } }
                     command(tr("In Teile aufteilen"), "puzzlepiece") {
                         guard let current = model.editTarget else { return }
                         if await model.editProject({ try await $0.split(current, asParts: true) }) { dismiss() }
@@ -259,6 +270,17 @@ private struct EditorMoreView: View {
                 }
             }
         }.disabled(!model.editingAvailable)
+        .navigationDestination(for: RangeTarget.self) { target in
+            HeightRangeList(model: model, object: target.obj, document: target.document).id(target)
+        }
+        .navigationDestination(for: CopyTarget.self) { target in
+            if let project = model.project, model.syncDocumentID == target.document,
+               project.currentPlate == target.plate, project.selection == [target.selection] {
+                CopySelectionView(model: model, project: project, item: target.selection) { dismiss() }
+            } else {
+                Text(tr("Die Objektauswahl hat sich geändert."))
+            }
+        }
         .confirmationDialog(tr("Auswahl löschen?"), isPresented: $delete, titleVisibility: .visible) {
             Button(tr("Löschen"), role: .destructive) { Task { if await model.editProject({ try await $0.deleteSelection() }) { dismiss() } } }
         }
@@ -266,6 +288,67 @@ private struct EditorMoreView: View {
 
     private func command(_ title: String, _ icon: String, action: @escaping @MainActor () async -> Void) -> some View {
         Button { Task { await action() } } label: { CommandLabel(title: title, icon: icon) }
+    }
+}
+
+@MainActor
+private struct CopySelectionView: View {
+    let model: Workspace
+    let project: Project
+    let item: Selection
+    let done: () -> Void
+    @State private var total = 2
+
+    var body: some View {
+        List {
+            if let problem = project.duplicationProblem {
+                Label(problem, systemImage: "exclamationmark.circle")
+            } else {
+                let object = project.objects[item.obj]
+                Section {
+                    if item.vol >= 0 {
+                        LabeledContent(tr("Teil"), value: object.volumes[item.vol].name)
+                    } else {
+                        LabeledContent(tr("Objekt"), value: object.name)
+                    }
+                    if item.inst >= 0 && item.vol < 0 && object.instances.count > 1 {
+                        Text(tr("Instanz \(item.inst + 1)"))
+                    }
+                    Picker(tr("Gesamtzahl inkl. Original"), selection: $total) {
+                        ForEach(EngineClient.duplicationTotals, id: \.self) { Text(String($0)).tag($0) }
+                    }.pickerStyle(.menu).frame(minHeight: 44)
+                    Stepper(value: $total, in: EngineClient.duplicationTotals) {
+                        Text(total == 2 ? tr("1 Original + 1 Kopie") : tr("1 Original + \(total - 1) Kopien"))
+                            .monospacedDigit()
+                    }.frame(minHeight: 44)
+                } footer: {
+                    if item.vol >= 0 {
+                        Text(tr("Die Kopien gehören zum selben Objekt und erscheinen in jeder Instanz."))
+                    } else if item.inst < 0 && object.instances.count > 1 {
+                        Text(tr("Jedes Objekt enthält \(object.instances.count) Instanzen. Insgesamt entstehen \(total * object.instances.count) Instanzen."))
+                    } else {
+                        Text(tr("Prüfe danach die Abstände. Unter „Mehr“ kannst du die Platte automatisch anordnen."))
+                    }
+                }
+                Button {
+                    let count = total
+                    Task {
+                        guard await model.editProject({ try await $0.duplicateSelection(total: count, in: project) }) else { return }
+                        if model.project?.copiesNeedReview(from: project) == true {
+                            model.editor.problem = tr("Die Kopien passen nicht an ihre Positionen. Prüfe die Platte und ordne sie neu an oder mache den Schritt rückgängig.")
+                        }
+                        done()
+                    }
+                } label: {
+                    Text(total == 2 ? tr("1 Kopie erstellen") : tr("\(total - 1) Kopien erstellen"))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .prominentButton().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+        }
+        .listColors()
+        .navigationTitle(tr("Duplizieren"))
+        .disabled(!model.editingAvailable)
     }
 }
 

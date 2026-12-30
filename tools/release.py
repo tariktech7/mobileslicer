@@ -2,6 +2,7 @@
 """Veröffentlicht eine Version über GitHub, damit AltStore und SideStore sie als Update anbieten.
 
   python tools/release.py IPA --notiz "Was ist neu"               nur lokal vorbereiten und prüfen
+  python tools/release.py IPA --notiz-datei build/notiz.txt       Versionshinweise aus UTF-8-Datei
   python tools/release.py IPA --notiz "Was ist neu" --hochladen   danach wirklich veröffentlichen
   python tools/release.py [--hochladen]                           nur Startseite (tools/github) und Regeln
 
@@ -37,6 +38,20 @@ def run(*args, cwd=None):
 
 def stop(text):
     sys.exit(f"FEHLER: {text}")
+
+
+def release_note(text, file):
+    if file is not None:
+        try:
+            text = file.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            stop("Notizdatei nicht lesbar. Bitte eine UTF-8-Textdatei angeben.")
+    note = (text or "").strip()
+    if not note:
+        stop("Die Versionshinweise fehlen.")
+    if "\n" not in note and re.search(r"^(?:[A-Za-z]:[\\/]|[\\/]|\.{1,2}[\\/])|\.(?:txt|md)$", note, re.I):
+        stop("Die Versionshinweise sehen wie ein Pfad aus. Für Dateien --notiz-datei verwenden.")
+    return note
 
 
 def check_ipa(path):
@@ -158,7 +173,9 @@ def check_unseen():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("ipa", type=Path, nargs="?")
-    parser.add_argument("--notiz")
+    notes = parser.add_mutually_exclusive_group()
+    notes.add_argument("--notiz")
+    notes.add_argument("--notiz-datei", type=Path)
     parser.add_argument("--hochladen", action="store_true")
     args = parser.parse_args()
     if args.hochladen:
@@ -172,12 +189,11 @@ def main():
                 run("git", "commit", "-m", "Startseite und Regeln", cwd=OUT)
             run("git", "push", "origin", "main", cwd=OUT)
         return
-    if not args.notiz:
-        parser.error("--notiz fehlt")
+    note = release_note(args.notiz, args.notiz_datei)
     info = check_ipa(args.ipa)
     tag = f"v{info['CFBundleShortVersionString']}"
     export_sources()
-    write_pages(info, args.ipa, args.notiz)
+    write_pages(info, args.ipa, note)
     count = check_public()
     if run("git", "status", "--porcelain", cwd=OUT):
         run("git", "commit", "-m", f"MobileSlicer {tag[1:]}", cwd=OUT)
@@ -192,7 +208,7 @@ def main():
     # Erst Code und Datei, dann apps.json sichtbar: Der Tag geht zuerst hoch, main zuletzt.
     run("git", "tag", "-f", tag, cwd=OUT)
     run("git", "push", "origin", tag, cwd=OUT)
-    run("gh", "release", "create", tag, str(asset), "--repo", f"{OWNER}/{REPO}", "--title", f"MobileSlicer {tag[1:]}", "--notes", args.notiz)
+    run("gh", "release", "create", tag, str(asset), "--repo", f"{OWNER}/{REPO}", "--title", f"MobileSlicer {tag[1:]}", "--notes", note)
     run("git", "push", "-u", "origin", "main", cwd=OUT)
     asset.unlink()
     print(f"Veröffentlicht: https://github.com/{OWNER}/{REPO}\nQuelle für AltStore: {RAW}/apps.json")

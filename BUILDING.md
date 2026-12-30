@@ -41,6 +41,21 @@ bash app/build-ipa.sh              # unsigned app file
 
 The app file is `~/.cache/mobileslicer-kern/MobileSlicer-unsigned.ipa`. Install it with AltStore or SideStore, which sign it with your Apple ID.
 
-Tests against the real core on Linux: `app/check-core.sh`, `app/check-editor.sh`, `app/check-first-run.sh` and `app/check-preview.sh`.
+## Test against the Orca engine on Linux
+
+Rebuild the Linux core after changing patches. If you have more than one build, point `MS_CORE_BUILD_DIR` at the matching Linux build directory containing `liborcacore.a`. Run the following tests in sequence because they share a test harness.
+
+```bash
+set -e
+bash app/check-core.sh
+bash app/check-editor.sh
+for body in copies safety dialogs formats; do
+    MS_BODY="$body-core-body.swift" bash app/check-editor.sh
+done
+bash app/check-first-run.sh
+bash app/check-preview.sh
+```
+
+These tests generate sample models locally. They check slicing, exported print files, editing, saving, import and the 3D preview. Testing the SwiftUI screens and printing on a real machine are separate steps.
 
 Details about the engine, in German: [engine/README.md](engine/README.md).

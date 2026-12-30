@@ -41,6 +41,31 @@
             return try await engine.setTransform(object: 0, instance: 1, offset: SIMD3(first[0] + step[0], first[1] + step[1], first[2]))
         }
 
+        await attempt("Stückzahl 12 ergibt 11 Kopien und genau einen Rückgängig-Schritt") {
+            _ = try await engine.open(stlURL)
+            let before = try await engine.select([Selection(object: 0)])
+            let batch = try await engine.duplicateSelection(total: 12, in: before)
+            let back = try await engine.undo()
+            let again = try await engine.redo()
+            return batch.objects.count == 12 && batch.selection.count == 11 && !batch.copiesNeedReview(from: before)
+                && back.objects == before.objects && again.objects == batch.objects
+        }
+        await attempt("Kopien lassen fremde Platten in Ruhe und beachten die Sperre") {
+            _ = try await twoPlates()
+            _ = try await engine.selectPlate(0)
+            let all = try await engine.select([Selection(object: 0)])
+            guard all.duplicationProblem != nil else { return false }
+            _ = try await engine.select([Selection(object: 0, instance: 0)])
+            let locked = try await engine.updatePlate(0, locked: true)
+            guard locked.duplicationProblem != nil else { return false }
+            do { _ = try await engine.duplicateSelection(total: 5, in: locked); return false }
+            catch EngineError.core { }
+            let one = try await engine.updatePlate(0, locked: false)
+            guard one.duplicationProblem == nil else { return false }
+            let after = try await engine.duplicateSelection(total: 5, in: one)
+            return after.objects.count == 5 && after.objects[0] == one.objects[0] &&
+                after.objects.dropFirst().allSatisfy { $0.instances.map(\.plate) == [0] }
+        }
         await attempt("Duplizieren behält den Abstand der Instanzen") {
             let before = try await two()
             _ = try await engine.select([Selection(object: 0)])

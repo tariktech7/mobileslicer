@@ -191,6 +191,42 @@
                 return hit && painted.canUndo
             }
         }
+        await attempt("Höhenbereiche bearbeiten, als 3MF öffnen und rückgängig machen") {
+            _ = try await engine.discardProject()
+            _ = try await engine.addShape(.cube)
+            let empty = try await engine.heightRanges(for: 0)
+            guard empty.layers.ranges.isEmpty else { return false }
+            let one = try await engine.updateHeightRanges(empty.layers, change: .append).layers
+            guard let first = one.ranges.first, first.min == 0, first.max == 2 else { return false }
+            let two = try await engine.updateHeightRanges(one, change: .append).layers
+            guard two.ranges.count == 2, let last = two.ranges.last, last.min == 2, last.max == 4 else { return false }
+            let bounds = try await engine.updateHeightRanges(two, change: .bounds(last, min: 3, max: 5)).layers
+            guard let moved = bounds.ranges.last, moved.min == 3, moved.max == 5 else { return false }
+            let fine = try await engine.updateHeightRanges(bounds, change: .layerHeight(moved, 0.16)).layers
+            guard let changed = fine.ranges.last, near(changed.layerHeight, 0.16) else { return false }
+            let denied = try await engine.updateHeightRanges(fine, change: .layerHeight(changed, 5))
+            guard denied.notice != nil, denied.layers == fine else { return false }
+            _ = try await engine.save(to: projURL)
+            _ = try await engine.discardProject()
+            _ = try await engine.open(projURL)
+            let reopened = try await engine.heightRanges(for: 0).layers
+            guard reopened.ranges.count == 2, let saved = reopened.ranges.last,
+                  saved.min == 3, saved.max == 5, near(saved.layerHeight, 0.16) else { return false }
+            guard try await weight() > 0 else { return false }
+            let gcode = projURL.deletingPathExtension().appendingPathExtension("gcode")
+            try await engine.export(.gcode(plate: 0), to: gcode)
+            let marker = "; Z_HEIGHT:"
+            let layers = try String(contentsOf: gcode, encoding: .utf8).split(whereSeparator: \.isNewline)
+                .filter { $0.hasPrefix(marker) }
+                .compactMap { Double($0.dropFirst(marker.count).trimmingCharacters(in: .whitespaces)) }
+            let fineSteps = zip(layers, layers.dropFirst()).filter { $0 >= 3 && $1 <= 5 && near($1 - $0, 0.16) }
+            step("       Schichten=\(layers.count) davon 0,16 mm zwischen 3 und 5 mm=\(fineSteps.count)")
+            guard fineSteps.count >= 8 else { return false }
+            let removed = try await engine.updateHeightRanges(reopened, change: .remove(saved))
+            guard removed.layers.ranges.count == 1, removed.project.canUndo else { return false }
+            _ = try await engine.undo()
+            return try await engine.heightRanges(for: 0).layers == reopened
+        }
         for kind in CalibrationKind.allCases {
             await attempt("Kalibrierung: \(kind.rawValue)") {
                 let form = try await engine.calibrationForm(kind)

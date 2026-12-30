@@ -46,7 +46,9 @@ These are suggestions. If you have your own idea, go for it.
 
 **With code**
 - iOS 17: since 1.1.5 the app no longer links `SwiftUICore`, which should let it start there. Nobody has tried it on a device yet.
-- Interface for height range settings, purge volumes and the wipe tower.
+- Purge volumes and wipe tower controls. Height ranges are available under **Edit → More** since 1.1.7.
+- Slice every non-empty plate in one go. Keep cancel, warnings and export specific to each plate.
+- Import OBJ materials from a companion MTL file selected by the user.
 - Finding more printers in the Wi-Fi: `PrinterFinder.swift` knows Bambu Lab, Klipper, OctoPrint and PrusaLink.
 - More languages: `English.json` shows all texts. The app only knows English and German so far.
 - Building on a Mac or another Linux distribution, see [BUILDING.md](BUILDING.md).

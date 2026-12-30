@@ -21,6 +21,126 @@ final class EngineClientTests: XCTestCase, @unchecked Sendable {
                                       host: EngineHost(event: { _ in }, ask: { _ in [:] }))
     }
 
+    func testHeightRangeCommandContract() async throws {
+        // Model the pinned core's flat reply (project state plus layers, not a nested project).
+        let next = #"{"min":2,"max":4,"layer_height":0.2,"extruder":0}"#
+        let row = #"{"min":0,"max":2,"layer_height":0.2,"extruder":1}"#
+        let engine = try await client { command, args in
+            var ranges = row
+            var notice = ""
+            XCTAssertEqual(args["obj"], .integer(0))
+            let handle = JSONValue.array([.integer(0), .integer(2)])
+            switch command {
+            case "layers.state":
+                XCTAssertEqual(args.count, 1)
+                ranges = ""
+            case "layers.add":
+                XCTAssertEqual(args.count, 1)
+            case "layers.add_after":
+                XCTAssertEqual(args, ["obj": .integer(0), "range": handle])
+                ranges += "," + next
+            case "layers.edit":
+                XCTAssertEqual(args["range"], handle)
+                if let height = args["layer_height"] {
+                    XCTAssertEqual(args.count, 3) // changing a height must not rewrite the bounds
+                    if height == .number(0.16) {
+                        ranges = row.replacingOccurrences(of: "0.2,", with: "0.16,")
+                    } else {
+                        notice = #","notice":"outside printer limits""#
+                    }
+                } else {
+                    XCTAssertEqual(args, ["obj": .integer(0), "range": handle, "min": .number(0.5), "max": .integer(2)])
+                    ranges = row.replacingOccurrences(of: #""min":0"#, with: #""min":0.5"#)
+                }
+            case "layers.delete":
+                XCTAssertEqual(args, ["obj": .integer(0), "range": handle])
+                ranges = ""
+            default: throw EngineError.invalidArgument
+            }
+            return #"{"ok":{"project":"Cube","objects":[],"selection":[],"plates":[],"current_plate":0,"dirty":false,"can_undo":false,"can_redo":false,"only_gcode":false,"undo_name":"","redo_name":"","layers":{"obj":0,"ranges":[\#(ranges)],"labels":{}}\#(notice)}}"#
+        }
+        let empty = try await engine.heightRanges(for: 0)
+        XCTAssertEqual(empty.project.project, "Cube")
+        XCTAssertTrue(empty.layers.ranges.isEmpty)
+        let first = try await engine.updateHeightRanges(empty.layers, change: .append).layers
+        let range = try XCTUnwrap(first.ranges.first)
+        XCTAssertEqual(range.extruder, 1)
+        let two = try await engine.updateHeightRanges(first, change: .append)
+        XCTAssertEqual(two.layers.ranges.map(\.min), [0, 2])
+        let moved = try await engine.updateHeightRanges(first, change: .bounds(range, min: 0.5, max: 2))
+        XCTAssertEqual(moved.layers.ranges.first?.min, 0.5)
+        let fine = try await engine.updateHeightRanges(first, change: .layerHeight(range, 0.16))
+        XCTAssertEqual(fine.layers.ranges.first?.layerHeight, 0.16)
+        let rejected = try await engine.updateHeightRanges(first, change: .layerHeight(range, 5))
+        XCTAssertEqual(rejected.layers, first)
+        XCTAssertEqual(rejected.notice, "outside printer limits")
+        let removed = try await engine.updateHeightRanges(first, change: .remove(range))
+        XCTAssertTrue(removed.layers.ranges.isEmpty)
+    }
+
+    func testHeightRangeValidationAndDecimalEntry() throws {
+        let a = HeightRange(min: 0, max: 2, layerHeight: 0.2, extruder: 0)
+        let b = HeightRange(min: 2, max: 4, layerHeight: 0.2, extruder: 0)
+        let state = HeightRanges(obj: 2, ranges: [a, b])
+        for (lo, hi): (Double, Double) in [(-1, 2), (0, 0), (2, 1), (0, 2.01), (.nan, 2), (0, .infinity)] {
+            XCTAssertThrowsError(try HeightRangeChange.bounds(a, min: lo, max: hi).command(for: state))
+        }
+        XCTAssertNoThrow(try HeightRangeChange.bounds(a, min: 0.25, max: 2).command(for: state)) // touching OK
+        for height: Double in [0, -1, .nan, .infinity] {
+            XCTAssertThrowsError(try HeightRangeChange.layerHeight(a, height).command(for: state))
+        }
+        XCTAssertThrowsError(try HeightRangeChange.remove(b).command(for: HeightRanges(obj: 2, ranges: [a])))
+        XCTAssertEqual(try HeightRange.millimetres("0,16", initially: "0,2", original: 0.2), 0.16)
+        XCTAssertEqual(try HeightRange.millimetres("2,1235", initially: "2,1235", original: 2.123456), 2.123456)
+        for text in ["NaN", "inf", "", "2,3.4", "10 mm", "1e90", "0x1p2"] {
+            XCTAssertThrowsError(try HeightRange.millimetres(text, initially: "0", original: 0))
+        }
+    }
+
+    func testHeightRangeReplyRejectsWrongObject() async throws {
+        let engine = try await client { _, _ in
+            #"{"ok":{"project":"Cube","objects":[],"selection":[],"plates":[],"current_plate":0,"dirty":false,"can_undo":false,"can_redo":false,"only_gcode":false,"undo_name":"","redo_name":"","layers":{"obj":1,"ranges":[]}}}"#
+        }
+        do { _ = try await engine.heightRanges(for: 0); XCTFail("wrong object") }
+        catch { XCTAssertEqual(error as? EngineError, .invalidResponse) }
+    }
+
+    func testDuplicationRejectsInvalidCountsAndStaleSelectionBeforeCloning() async throws {
+        let engine = try await client { command, _ in
+            XCTAssertEqual(command, "project.state")
+            return #"{"ok":{"project":"Test","objects":[],"selection":[],"plates":[],"current_plate":0,"dirty":false,"can_undo":false,"can_redo":false,"only_gcode":false,"undo_name":"","redo_name":""}}"#
+        }
+        let empty = try await engine.project()
+        for count in [Int.min, 0, 1, EngineClient.duplicationTotals.upperBound + 1, Int.max] {
+            do { _ = try await engine.duplicateSelection(total: count, in: empty); XCTFail("total \(count)") }
+            catch { XCTAssertEqual(error as? EngineError, .invalidArgument) }
+        }
+        let stale = Project(project: "Test", objects: [], selection: [Selection(object: 0)], plates: [],
+                            currentPlate: 0, dirty: false, canUndo: false, canRedo: false, onlyGcode: false,
+                            undoName: "", redoName: "", canceled: nil)
+        do { _ = try await engine.duplicateSelection(total: 2, in: stale); XCTFail("stale selection") }
+        catch EngineError.core { }
+    }
+
+    func testCopyPlacementFlagsRepeatedPositionsAndOverflow() {
+        func project(_ positions: [Double], outside: Bool = false, plate: Int = 0) -> Project {
+            let objects = positions.map { x in
+                let instance = Project.Object.Instance(plate: plate, printable: true, outside: outside, offset: [x, 30, 0])
+                return Project.Object(name: "Box", printable: true, instances: [instance], volumes: [],
+                                      size: [10, 10, 10], extruder: 1, facets: 12)
+            }
+            return Project(project: "Test", objects: objects, selection: [Selection(object: 0)], plates: [],
+                           currentPlate: 0, dirty: false, canUndo: false, canRedo: false, onlyGcode: false,
+                           undoName: "", redoName: "", canceled: nil)
+        }
+        let before = project([20])
+        XCTAssertFalse(project([20, 40, 60]).copiesNeedReview(from: before))
+        XCTAssertTrue(project([20, 40, 40]).copiesNeedReview(from: before))
+        XCTAssertTrue(project([20, 20]).copiesNeedReview(from: before))
+        XCTAssertTrue(project([20, 40], outside: true).copiesNeedReview(from: before))
+        XCTAssertTrue(project([20, 40], plate: 1).copiesNeedReview(from: before))
+    }
+
     func testLoadSaveAndHistory() async throws {
         let engine = try await client { command, args in
             switch command {

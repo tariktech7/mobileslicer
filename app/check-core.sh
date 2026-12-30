@@ -425,22 +425,13 @@ Task.detached {
         }
         func ensureFilaments(_ count: Int, presetName: String) async throws {
             var cur = (try await engine.presets()).filaments.count
-            var guardCount = 0
-            while cur > count {
-                guardCount += 1
-                guard guardCount <= 10 else { fail("ensureFilaments shrink haengt bei cur=\(cur), ziel=\(count)") }
-                let resp = try rawCmd("presets.filament_count", "{\"delta\": -1}")
+            // Other tests can leave more than ten extra slots in the shared test profile.
+            // Require exactly one step toward the target on every call, regardless of the initial count.
+            while cur != count {
+                let delta = cur < count ? 1 : -1
+                _ = try rawCmd("presets.filament_count", "{\"delta\": \(delta)}")
                 let next = (try await engine.presets()).filaments.count
-                guard next < cur else { fail("presets.filament_count(-1) reduzierte count nicht (\(cur) -> \(next)): \(resp.prefix(200))") }
-                cur = next
-            }
-            guardCount = 0
-            while cur < count {
-                guardCount += 1
-                guard guardCount <= 10 else { fail("ensureFilaments grow haengt bei cur=\(cur), ziel=\(count)") }
-                let resp = try rawCmd("presets.filament_count", "{\"delta\": 1}")
-                let next = (try await engine.presets()).filaments.count
-                guard next > cur else { fail("presets.filament_count(+1) erhoehte count nicht (\(cur) -> \(next)): \(resp.prefix(200))") }
+                guard next == cur + delta else { fail("presets.filament_count(\(delta)): \(cur) -> \(next), Ziel \(count)") }
                 cur = next
             }
             for slot in 0..<count {

@@ -31,6 +31,12 @@ You need [AltStore](https://altstore.io) or [SideStore](https://sidestore.io). T
 
 With a free Apple ID, Apple limits installed apps to 7 days. AltStore and SideStore renew them, but you have to open them in time. You can also download the app file from [Releases](https://github.com/tariktech7/mobileslicer/releases/latest).
 
+## New in [1.1.7](https://github.com/tariktech7/mobileslicer/releases/tag/v1.1.7)
+
+- **Print finer details where they matter.** Select an object in **Edit → More → Height ranges**. Set a start and end height in millimetres, then choose the layer height for that range. The rest of the model keeps its usual settings.
+- **Make a batch.** Select an object and choose **More → Duplicate**. Choose 12 for one original and 11 copies. Undo removes the whole batch in one step. Check the spacing before slicing.
+- **See which plates need slicing.** Open **Plates** to find the active plate, locked plates and current previews.
+
 ## What it can do
 
 - **Edit:** move, rotate, scale, cut, lay on face, arrange, use several plates, add basic shapes and negative parts. Paint colors, supports and seams onto the model.

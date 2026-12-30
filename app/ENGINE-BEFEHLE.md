@@ -164,11 +164,15 @@ Referenz [orcaslicer-android, 16b00a0](https://github.com/LucasCoraca/orcaslicer
 
 **Schichtbereiche**
 
-- [ ] `layers.state` · Layers.cpp:198
-- [ ] `layers.add` · Layers.cpp:199
-- [ ] `layers.add_after` · Layers.cpp:200
-- [ ] `layers.delete` · Layers.cpp:201
-- [ ] `layers.edit` · Layers.cpp:202
+In **Bearbeiten → Objekt auswählen → Mehr → Höhenbereiche** lassen sich die Z-Grenzen und die Schichthöhe pro Bereich ändern. Sie gelten für alle Instanzen des ausgewählten Objekts. Öffnen ändert nichts. Ein neuer Bereich wird am Ende angefügt; bestehende Filamentzuordnungen und andere Bereichseinstellungen bleiben beim Bearbeiten erhalten.
+
+Manuelle Gegenprobe: Auf einem Würfel zwei Bereiche anlegen, den zweiten auf 3 bis 5 mm und 0,16 mm Schichthöhe setzen. Eine Überschneidung mit dem ersten Bereich muss abgelehnt werden. Als 3MF sichern und wieder öffnen, zweiten Bereich entfernen und über **Mehr → Rückgängig** wiederherstellen. Mit einem passenden Druckerprofil slicen und den Schichtwechsel in der Vorschau prüfen. Kein Drucker ist dafür notwendig.
+
+- [x] `layers.state` · Layers.cpp:198
+- [x] `layers.add` · Layers.cpp:199
+- [x] `layers.add_after` · Layers.cpp:200
+- [x] `layers.delete` · Layers.cpp:201
+- [x] `layers.edit` · Layers.cpp:202
 
 **Variable Schichthöhe**
 
@@ -229,7 +233,7 @@ Referenz [orcaslicer-android, 16b00a0](https://github.com/LucasCoraca/orcaslicer
 - [x] `selection.delete` · Project.cpp:1180
 - [ ] `selection.translate` · Project.cpp:1181
 - [ ] `objects.delete_all` · Project.cpp:1182
-- [x] `objects.clone` · Project.cpp:1183
+- [x] `objects.clone` · Project.cpp:1183. Unter **Bearbeiten → Mehr → Duplizieren** zählt das Original mit. 2 bis 50 Stück entsprechen 1 bis 49 neuen Kopien in einem einzigen Aufruf. Anordnen bleibt ein eigener Schritt.
 - [ ] `objects.instances` · Project.cpp:1184
 - [x] `object.transform` · Project.cpp:1185
 - [ ] `project.nearest_empty_cell` · Project.cpp:1186

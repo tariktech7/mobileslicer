@@ -16,10 +16,19 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.1.7",
+          "buildVersion": "24",
+          "date": "2026-12-30",
+          "localizedDescription": "Set the layer height for part of a model, make several copies at once and check which plates still need slicing.\n\n- In Edit, select an object and open More → Height ranges. Choose the start and end heights and set a layer height for that section. The ranges are saved in your 3MF project and apply to all instances of the object.\n- More → Duplicate now counts the original. Choose 12 to add 11 copies. You can undo the whole batch in one step. Check the spacing before slicing.\n- Plates highlights the active plate and shows locks, items outside the print area and which previews are up to date.\n\nTested with the Orca engine on Linux and built for iPhone and iPad. The new screens still need testing on a device.",
+          "size": 109395515,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.7/MobileSlicer.ipa"
+        },
+        {
           "version": "1.1.6",
           "buildVersion": "23",
           "date": "2026-12-28",
-          "localizedDescription": "../../build/notiz-1.1.6.txt",
+          "localizedDescription": "Copies stay where they belong, stopping a print is safer, and a full phone no longer costs you a project.\n\n- Duplicating an object with several copies keeps their spacing instead of stacking them. You can also duplicate a single copy or a single part.\n- Deleting a plate only removes what lies on it. Copies on other plates stay.\n- Moving, turning, scaling or mirroring one copy no longer shifts the others.\n- Arrange and auto-orient leave other plates alone. Undo also puts the prime tower back.\n- Saving with a full disk keeps your last good version, tells you about the problem and leaves the project open.\n- Before every start the app asks the printer again whether it is free. If a start or stop is not confirmed, it says so. Printers that do not report their state show a note to check them first.\n- Duet: stopping pauses the print first and waits for the confirmation. PrusaLink: pause, resume and stop only reach the job you see.\n- Temperature limits follow each tool on printers with several toolheads.\n- Preview: toolpaths no longer go missing in some large prints.\n\nNot tested on real Duet or Prusa printers yet. If you have one, feedback is very welcome.",
           "size": 109311415,
           "minOSVersion": "17.0",
           "downloadURL": "https://github.com/tariktech7/mobileslicer/releases/download/v1.1.6/MobileSlicer.ipa"

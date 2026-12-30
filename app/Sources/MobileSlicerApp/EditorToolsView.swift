@@ -234,6 +234,7 @@ struct EditorObjectList: View {
 @MainActor
 struct EditorPlateList: View {
     let model: Workspace
+    @Environment(\.colorScheme) private var scheme
     @State private var renameIndex: Int?
     @State private var name = ""
     @State private var deleteIndex: Int?
@@ -243,19 +244,32 @@ struct EditorPlateList: View {
             if let project = model.project {
                 ForEach(project.plates.indices, id: \.self) { index in
                     let plate = project.plates[index]
+                    let active = project.currentPlate == index
+                    let colors = Palette(scheme: scheme)
+                    let name = plate.name.isEmpty ? tr("Platte \(index + 1)") : plate.name
                     HStack {
                         Button {
                             Task { await model.editProject(changed: false) { try await $0.selectPlate(index) } }
                         } label: {
-                            VStack(alignment: .leading) {
-                                Text(plate.name.isEmpty ? tr("Platte \(index + 1)") : plate.name)
-                                Text(plate.count == 1 ? tr("1 Instanz") : tr("\(plate.count) Instanzen")).font(.footnote).foregroundStyle(.secondary)
-                            }.frame(minHeight: 44)
-                        }.buttonStyle(.plain)
-                        Spacer()
-                        if project.currentPlate == index { Image(systemName: "checkmark").accessibilityLabel(tr("Aktive Platte")) }
+                            HStack(spacing: 12) {
+                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(active ? colors.accent : colors.secondary)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(name).fontWeight(active ? .semibold : .regular).foregroundStyle(colors.ink)
+                                    Text(status(project, index)).font(.footnote).foregroundStyle(colors.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                if plate.locked {
+                                    Image(systemName: "lock.fill").foregroundStyle(colors.secondary)
+                                        .accessibilityLabel(tr("Gesperrt"))
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
                         Menu {
-                            Button(tr("Umbenennen")) { name = plate.name; renameIndex = index }
+                            Button(tr("Umbenennen")) { self.name = plate.name; renameIndex = index }
                             Button(plate.locked ? tr("Platte entsperren") : tr("Platte sperren")) {
                                 Task { await model.updatePlate(index, locked: !plate.locked) }
                             }
@@ -263,8 +277,9 @@ struct EditorPlateList: View {
                                 .disabled(project.plates.count <= 1)
                         } label: {
                             Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.accessibilityLabel(tr("Plattenaktionen"))
+                        }.accessibilityLabel(tr("Plattenaktionen") + ", " + name)
                     }
+                    .listRowBackground(active ? colors.soft : colors.surface)
                 }
                 Button { Task { await model.editProject { try await $0.addPlate() } } } label: {
                     Label(tr("Platte anlegen"), systemImage: "plus").frame(minHeight: 44)
@@ -295,6 +310,24 @@ struct EditorPlateList: View {
                 Task { await model.editProject { try await $0.deletePlate(index) } }
             }
         }
+    }
+
+    private func status(_ project: Project, _ index: Int) -> String {
+        let plate = project.plates[index]
+        let count = plate.count == 1 ? tr("1 Instanz") : tr("\(plate.count) Instanzen")
+        let detail: String
+        if plate.outside {
+            detail = tr("Außerhalb der Druckfläche")
+        } else if model.slicing {
+            detail = index == project.currentPlate ? tr("Slicen …") : ""
+        } else if model.editor.slices.hasToolpaths(on: index, in: project) {
+            detail = tr("Vorschau bereit")
+        } else if plate.count == 0 {
+            return tr("Leer")
+        } else {
+            detail = tr("Noch zu slicen")
+        }
+        return [plate.count == 0 ? "" : count, detail].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 #endif

@@ -193,8 +193,21 @@ public final class EngineClient: Sendable {
     }
 
     public func deleteSelection() async throws -> Project { try await call("selection.delete") }
+    /// Keep a single batch bounded on mobile. The original counts toward the total in the editor.
+    public static let duplicationTotals = 2...50
+
+    public func duplicateSelection(total: Int, in original: Project) async throws -> Project {
+        guard Self.duplicationTotals.contains(total) else { throw EngineError.invalidArgument }
+        let current = try await project()
+        guard current.selection == original.selection, current.currentPlate == original.currentPlate,
+              current.matchesDocument(original) else { throw EngineError.core(tr("Die Objektauswahl hat sich geändert.")) }
+        if let problem = current.duplicationProblem { throw EngineError.core(problem) }
+        return try await duplicateSelection(copies: total - 1)
+    }
+
     public func duplicateSelection(copies: Int = 1) async throws -> Project {
-        try await call("objects.clone", ["copies": .integer(copies)])
+        guard copies > 0, copies < Self.duplicationTotals.upperBound else { throw EngineError.invalidArgument }
+        return try await call("objects.clone", ["copies": .integer(copies)])
     }
     public func rename(object: Int, name: String) async throws -> Project {
         try await call("object.rename", ["obj": .integer(object), "name": .string(name)])

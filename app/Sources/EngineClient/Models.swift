@@ -18,7 +18,7 @@ public enum ModelFormat: String, CaseIterable, Sendable {
     }
 }
 
-public struct Selection: Codable, Equatable, Sendable {
+public struct Selection: Codable, Hashable, Sendable {
     public let obj, inst, vol: Int
 
     public init(object: Int, instance: Int = -1, volume: Int = -1) {
@@ -83,6 +83,43 @@ public struct Project: Decodable, Sendable {
     public func shouldAutosave(alreadySaved: Bool) -> Bool {
         !onlyGcode && (alreadySaved || !objects.isEmpty)
     }
+
+    /// A part is shared by every instance. Only an explicit instance selection is local to one copy.
+    public var duplicationProblem: String? {
+        guard !onlyGcode, plates.indices.contains(currentPlate), selection.count == 1,
+              let item = selection.first, objects.indices.contains(item.obj) else {
+            return tr("Die Objektauswahl hat sich geändert.")
+        }
+        let object = objects[item.obj]
+        guard !object.instances.isEmpty, item.inst == -1 || object.instances.indices.contains(item.inst),
+              item.vol == -1 || object.volumes.indices.contains(item.vol) else {
+            return tr("Die Objektauswahl hat sich geändert.")
+        }
+        if plates[currentPlate].locked { return tr("Entsperre die aktive Platte, um die Auswahl zu duplizieren.") }
+        let affected = item.inst >= 0 && item.vol < 0 ? [object.instances[item.inst]] : object.instances
+        guard affected.allSatisfy({ $0.plate == currentPlate }) else {
+            return tr("Wähle unter „Objekte“ eine Instanz auf der aktiven Platte. Du kannst nur auf dieser Platte duplizieren.")
+        }
+        return nil
+    }
+
+    /// The core may fall back to the same position repeatedly when the plate is full.
+    public func copiesNeedReview(from before: Project) -> Bool {
+        guard let item = before.selection.first else { return true }
+        if item.vol >= 0 {
+            guard objects.indices.contains(item.obj) else { return true }
+            return objects[item.obj].instances.contains { $0.outside || $0.plate != before.currentPlate }
+        }
+        var positions = Set(before.objects.flatMap { $0.instances.map(\.offset) })
+        for copy in objects.dropFirst(before.objects.count) {
+            for instance in copy.instances {
+                if instance.outside || instance.plate != before.currentPlate || !positions.insert(instance.offset).inserted {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }
 
 /// Trust the loaded project's slices until the first edit. After that, require a fresh result for each plate.
@@ -96,9 +133,13 @@ public struct PlateSlices: Sendable {
     public mutating func finished(_ plate: Int) { refreshed?.insert(plate) }
 
     public func hasToolpaths(in project: Project) -> Bool {
-        let plate = project.currentPlate
+        hasToolpaths(on: project.currentPlate, in: project)
+    }
+
+    public func hasToolpaths(on plate: Int, in project: Project) -> Bool {
         guard refreshed?.contains(plate) != false else { return false }
-        return project.onlyGcode || (project.plates.indices.contains(plate) && project.plates[plate].sliced)
+        return (project.onlyGcode && plate == project.currentPlate) ||
+            (project.plates.indices.contains(plate) && project.plates[plate].sliced)
     }
 }
 

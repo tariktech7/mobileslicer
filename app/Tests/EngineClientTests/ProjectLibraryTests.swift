@@ -47,6 +47,9 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertFalse(slices.hasToolpaths(in: b))
         slices.finished(1)
         XCTAssertTrue(slices.hasToolpaths(in: b))
+        XCTAssertTrue(slices.hasToolpaths(on: 1, in: a))
+        XCTAssertFalse(slices.hasToolpaths(on: 0, in: b))
+        XCTAssertFalse(slices.hasToolpaths(on: 2, in: b))
         XCTAssertFalse(slices.hasToolpaths(in: a))
         slices.finished(0)
         XCTAssertTrue(slices.hasToolpaths(in: a))
@@ -58,6 +61,7 @@ final class ProjectLibraryTests: XCTestCase {
     func testCoreAndLocalSliceMustBothBeCurrent() {
         var slices = PlateSlices()
         XCTAssertTrue(slices.hasToolpaths(in: project(sliced: false, onlyGcode: true)))
+        XCTAssertFalse(slices.hasToolpaths(on: 1, in: project(sliced: false, onlyGcode: true)))
         XCTAssertFalse(slices.hasToolpaths(in: project(plate: 3)))
         slices.invalidate()
         slices.finished(0)
